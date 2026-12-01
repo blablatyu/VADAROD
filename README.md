@@ -67,6 +67,16 @@ python backend/manage.py setup_voice
 
 ### Локальная языковая модель
 
+Для вопросов на общие темы можно использовать локальный сервер [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) и модель [Qwen3](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF). Запустите сервер с локальным файлом модели:
+
+```powershell
+llama-server -m Qwen3-0.6B-Q8_0.gguf --alias qwen3-local --host 127.0.0.1 --port 8080 -c 4096
+```
+
+Для этого варианта задайте в `backend/.env` `LLM_PROVIDER=llama.cpp` и `LLM_MODEL=qwen3-local`, затем перезапустите Django. Свободный диалог получает до шести недавних обменов, банковские сценарии работают через проверенные инструменты приложения. «Как перевести деньги?» открывает инструкцию, а «Подготовь перевод» начинает подготовку черновика.
+
+#### Вариант с Ollama
+
 Установите [Ollama](https://ollama.com/download). Если десктопное приложение уже запустило сервер Ollama, завершите его перед запуском команды ниже.
 
 В отдельном окне PowerShell запустите сервер с облачными функциями, отключёнными через [`OLLAMA_NO_CLOUD`](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features):

@@ -320,6 +320,29 @@ class AgentFlowTests(TestCase):
                 self.assertIsNone(reply["draft"])
                 self.assertIn("сумм", reply["reply"].lower())
 
+    def test_transfer_question_explains_workflow_without_replacing_pending_draft(self):
+        self._say("Подготовь перевод ООО Альфа")
+        previous = ChatSession.objects.get(pk=self.session.pk).pending
+        reply = self._say("Как перевести деньги?")
+        self.assertIn("Новый платёж", reply["reply"])
+        self.assertIn("Подтвердить", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(ChatSession.objects.get(pk=self.session.pk).pending, previous)
+
+    @override_settings(LLM_PROVIDER="llama.cpp")
+    def test_general_question_uses_local_model_without_replacing_payment_context(self):
+        self._say("Подготовь перевод ООО Альфа")
+        previous = ChatSession.objects.get(pk=self.session.pk).pending
+        response = {"choices": [{"message": {"content": "Из-за рассеяния света в атмосфере."}}]}
+        with patch("agent.llm.build_opener") as opener:
+            opener.return_value.open.return_value = io.BytesIO(json.dumps(response).encode())
+            reply = self._say("Почему небо синее?")
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:8080/v1/chat/completions")
+        self.assertEqual(json.loads(request.data)["messages"][-1]["content"], "Почему небо синее?")
+        self.assertEqual(reply["mode"], "local-llm")
+        self.assertEqual(ChatSession.objects.get(pk=self.session.pk).pending, previous)
+
     @override_settings(LLM_PROVIDER="ollama")
     def test_model_plan_runs_real_services_through_chat_api(self):
         model_plan = dict.fromkeys(llm.SCHEMA["required"])
