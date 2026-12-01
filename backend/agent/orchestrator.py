@@ -602,10 +602,17 @@ def _process_message(session: ChatSession, text: str):
     rules = parser.parse(text)
     intent = rules
     recent = session.memory.get("turns", [])[-8:]
+    summary_requested = re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized)
+    previous_period = session.memory.get("last_period_intent")
+    period_follow_up = previous_period and not pending and re.fullmatch(
+        r"(?:а )?за (?:последни[ей] )?(?:\d+\s*(?:день|дня|дней)|неделю|месяц|год|12 месяцев)", normalized
+    )
     general_question = re.match(r"^(?:почему|что такое|кто такой|расскажи|объясни|сколько будет)\s+\S", normalized)
     free_dialogue = translation or ((not pending or general_question) and not _BANKING_TERMS.search(normalized))
     if settings.LLM_PROVIDER == "llama.cpp" and free_dialogue:
-        explicit_bank_request = rules["intent"] in {"CONTACTS", "HELP", "BALANCE", "PAYMENT_STATUS", "FORECAST"} or re.fullmatch(
+        explicit_bank_request = summary_requested or period_follow_up or rules["intent"] in {
+            "CONTACTS", "HELP", "BALANCE", "PAYMENT_STATUS", "FORECAST", "GREETING"
+        } or re.fullmatch(r"почему (?:ты )?так решил|как (?:ты )?посчитал", normalized) or re.fullmatch(
             r"(?:покажи|найди)(?: мне)? (?:операции|историю|прогноз)(?: за .+)?", normalized
         )
         if not explicit_bank_request:
@@ -617,19 +624,21 @@ def _process_message(session: ChatSession, text: str):
                 result = _reply("Локальная модель сейчас недоступна. Я могу помочь с банковскими задачами, пока она запускается.")
                 result["mode"] = "llm-fallback"
                 return result
-    if llm.configured() and not (settings.LLM_PROVIDER == "llama.cpp" and rules["intent"] != "UNKNOWN"):
+    known_local_workflow = settings.LLM_PROVIDER == "llama.cpp" and (
+        rules["intent"] != "UNKNOWN" or summary_requested or period_follow_up
+    )
+    if llm.configured() and not known_local_workflow:
         try:
             intent = llm.plan(text, pending, session.last_counterparty_id, recent)
             mode = "local-llm"
         except llm.ModelUnavailable:
             mode = "llm-fallback"
-    if re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized):
+    if summary_requested:
         intent["intent"] = "SUMMARY"
         if rules["days"] is not None:
             intent["days"] = rules["days"]
-    previous_period = session.memory.get("last_period_intent")
-    if previous_period and not pending and re.fullmatch(r"(?:а )?за (?:последни[ей] )?(?:\d+\s*(?:день|дня|дней)|неделю|месяц|год|12 месяцев)", normalized):
-        days = parser.parse(text)["days"]
+    if period_follow_up:
+        days = rules["days"]
         if days:
             intent = {**previous_period, "days": days}
     if rules["intent"] in {"CONTACTS", "HELP"} or parser.PHONE_RE.search(text):

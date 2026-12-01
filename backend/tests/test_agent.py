@@ -127,6 +127,7 @@ class SpeechStatusTests(SimpleTestCase):
         self.assertEqual(speech._torch_path(path), path)
 
 
+@override_settings(LLM_PROVIDER="none")
 class AgentFlowTests(TestCase):
     def setUp(self):
         load_seed()
@@ -353,6 +354,12 @@ class AgentFlowTests(TestCase):
             reply = self._say("Как перевести слово money?")
         self.assertIn("деньги", reply["reply"])
         self.assertIsNone(reply["draft"])
+
+    @override_settings(LLM_PROVIDER="llama.cpp")
+    def test_summary_and_period_follow_up_work_while_model_is_offline(self):
+        with patch("agent.llm.converse", side_effect=llm.ModelUnavailable):
+            self.assertIn("Поступления", self._say("Покажи сводку за год")["reply"])
+            self.assertIn("Поступления", self._say("А за месяц?")["reply"])
 
     @override_settings(LLM_PROVIDER="ollama")
     def test_model_plan_runs_real_services_through_chat_api(self):

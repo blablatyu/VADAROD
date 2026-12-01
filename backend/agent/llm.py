@@ -92,9 +92,15 @@ def _chat(model, instructions, text, schema=None, image=None, temperature=0, his
     payload = {"model": model, "messages": messages, "stream": False}
     if use_llama:
         endpoint = "http://127.0.0.1:8080/v1/chat/completions"
-        payload.update(temperature=temperature, max_tokens=320, chat_template_kwargs={"enable_thinking": False})
+        payload.update(
+            temperature=temperature if schema else 0.15,
+            max_tokens=320 if schema else 700,
+            chat_template_kwargs={"enable_thinking": schema is None},
+        )
         if schema:
             payload["response_format"] = {"type": "json_schema", "schema": schema}
+        else:
+            payload["reasoning_budget"] = 320
     else:
         endpoint = "http://127.0.0.1:11434/api/chat"
         payload["options"] = {"temperature": temperature, "num_predict": 320}
@@ -113,7 +119,11 @@ def _chat(model, instructions, text, schema=None, image=None, temperature=0, his
             raise ModelUnavailable
         message = data["choices"][0]["message"] if use_llama else data["message"]
         content = message["content"]
-        if not isinstance(content, str) or not content.strip():
+        if not isinstance(content, str):
+            raise ModelUnavailable
+        if use_llama:
+            content = re.sub(r"<think>.*?(?:</think>|$)", "", content, flags=re.DOTALL)
+        if not content.strip():
             raise ModelUnavailable
         return content.strip()
     except (OSError, URLError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -125,6 +135,7 @@ def converse(text, history=None):
         settings.LLM_MODEL,
         "Ты русскоязычный помощник в приложении СберБизнес. Отвечай по сути и на обычные вопросы: "
         "объясняй, считай, помогай с текстом. Начинай с ответа, без представления. Используй естественный русский. "
+        "При переводе слова с иностранного языка без указания языка переведи его на русский. "
         "Формулируй кратко и удобно для озвучки: без markdown, эмодзи и технических кодов. "
         "Если вопрос двусмысленный, задай один конкретный вопрос. Если не уверен в факте, скажи об этом. "
         "Используй прошлые сообщения как контекст. Не выдумывай данные пользователя и не утверждай, "
