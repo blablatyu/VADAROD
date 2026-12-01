@@ -49,7 +49,7 @@ def _reply(text, steps=None, draft=None, clarification=False, error=None):
         "error": error,
         "suggestions": SUGGESTIONS if clarification or not steps else [],
         "mode": "demo-rules",
-        "llm_configured": settings.LLM_PROVIDER == "ollama",
+        "llm_configured": llm.configured(),
     }
 
 
@@ -548,8 +548,29 @@ def process_message(session: ChatSession, text: str):
     return result
 
 
+def _transfer_guide():
+    result = _reply(
+        "Откройте «Платежи» → «Новый платёж» или напишите здесь «Подготовь перевод». "
+        "Укажите получателя из демо-контактов, сумму в BYN и назначение. "
+        "Я подготовлю черновик. Проверьте реквизиты в карточке и нажмите «Подтвердить», "
+        "если всё верно."
+    )
+    result["suggestions"] = ["Подготовь перевод", "Покажи контакты"]
+    return result
+
+
+_BANKING_TERMS = re.compile(
+    r"\b(?:плат[её]ж|перевод|перевед|перевест|оплат|контрагент|реквизит|баланс|остат|счет|бюджет|"
+    r"транзакц|закуп|расход|поступлен|доход|списан|выписк|черновик|byn|ип|ооо|унп|iban)\w*\b"
+)
+
+
 def _process_message(session: ChatSession, text: str):
     normalized = parser._norm(text).strip(" .!?")
+    if re.match(r"^(?:(?:подскажи(?:те)?|скажи(?:те)?|объясни(?:те)?)[, ]+)?(?:как|где|каким образом)\b", normalized) and re.search(
+        r"перевест|перевод|перечисл|отправить деньги|платеж", normalized
+    ):
+        return _transfer_guide()
     if re.fullmatch(r"(?:(?:привет|здравствуй(?:те)?|добрый день)[, !.]+)?(?:как дела|как ты|как настроение)", normalized):
         return _reply(choice((
             "Привет! Всё хорошо. Давай вернёмся к работе. С чего начнём?",
@@ -565,7 +586,7 @@ def _process_message(session: ChatSession, text: str):
             "Я здесь и готов помочь. Что посмотрим?",
             "На связи. Можем проверить остатки, операции или подготовить платёж.",
         )))
-    if normalized in {"да", "подтверждаю", "отправляй", "нет", "отмена", "отмени"}:
+    if normalized in {"да", "подтверждаю", "отправляй", "нет", "отмена", "отмени"} and (session.pending or session.last_payment_id):
         if normalized in {"нет", "отмена", "отмени"} and session.pending:
             session.pending = {}
             session.save(update_fields=["pending"])
@@ -577,7 +598,21 @@ def _process_message(session: ChatSession, text: str):
     rules = parser.parse(text)
     intent = rules
     recent = session.memory.get("turns", [])[-8:]
-    if settings.LLM_PROVIDER == "ollama":
+    general_question = re.match(r"^(?:почему|что такое|кто такой|расскажи|объясни|сколько будет)\s+\S", normalized)
+    if settings.LLM_PROVIDER == "llama.cpp" and (not pending or general_question) and not _BANKING_TERMS.search(normalized):
+        explicit_bank_request = rules["intent"] in {"CONTACTS", "HELP", "BALANCE", "PAYMENT_STATUS", "FORECAST"} or re.fullmatch(
+            r"(?:покажи|найди)(?: мне)? (?:операции|историю|прогноз)(?: за .+)?", normalized
+        )
+        if not explicit_bank_request:
+            try:
+                result = _reply(llm.converse(text, recent))
+                result.update(mode="local-llm", suggestions=[])
+                return result
+            except llm.ModelUnavailable:
+                result = _reply("Локальная модель сейчас недоступна. Я могу помочь с банковскими задачами, пока она запускается.")
+                result["mode"] = "llm-fallback"
+                return result
+    if llm.configured() and not (settings.LLM_PROVIDER == "llama.cpp" and rules["intent"] != "UNKNOWN"):
         try:
             intent = llm.plan(text, pending, session.last_counterparty_id, recent)
             mode = "local-llm"

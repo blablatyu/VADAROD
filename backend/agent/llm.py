@@ -62,6 +62,10 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def configured():
+    return settings.LLM_PROVIDER in {"ollama", "llama.cpp"}
+
+
 def plan(text, pending, last_counterparty_id, history=None):
     content = _chat(settings.LLM_MODEL, INSTRUCTIONS, json.dumps({
         "message": text, "pending": pending, "last_counterparty_id": last_counterparty_id,
@@ -73,23 +77,33 @@ def plan(text, pending, last_counterparty_id, history=None):
         raise ModelUnavailable from exc
 
 
-def _chat(model, instructions, text, schema=None, image=None, temperature=0):
+def _chat(model, instructions, text, schema=None, image=None, temperature=0, history=None):
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,100}", model) or "cloud" in model.lower():
         raise ModelUnavailable
 
+    messages = [{"role": "system", "content": instructions}]
+    for turn in (history or [])[-6:]:
+        messages.extend((
+            {"role": "user", "content": turn["user"][:360]},
+            {"role": "assistant", "content": turn["assistant"][:450]},
+        ))
+    messages.append({"role": "user", "content": text, **({"images": [image]} if image else {})})
+    use_llama = settings.LLM_PROVIDER == "llama.cpp" and image is None
+    payload = {"model": model, "messages": messages, "stream": False}
+    if use_llama:
+        endpoint = "http://127.0.0.1:8080/v1/chat/completions"
+        payload.update(temperature=temperature, max_tokens=320, chat_template_kwargs={"enable_thinking": False})
+        if schema:
+            payload["response_format"] = {"type": "json_schema", "schema": schema}
+    else:
+        endpoint = "http://127.0.0.1:11434/api/chat"
+        payload["options"] = {"temperature": temperature, "num_predict": 320}
+        if schema:
+            payload["format"] = schema
     request = Request(
-        "http://127.0.0.1:11434/api/chat",
+        endpoint,
         headers={"Content-Type": "application/json"},
-        data=json.dumps({
-            "model": model,
-            "stream": False,
-            **({"format": schema} if schema else {}),
-            "options": {"temperature": temperature, "num_predict": 320},
-            "messages": [
-                {"role": "system", "content": instructions},
-                {"role": "user", "content": text, **({"images": [image]} if image else {})},
-            ],
-        }).encode("utf-8"),
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
     )
     try:
         # Ignore system proxies and redirects to keep all requests on loopback.
@@ -97,24 +111,25 @@ def _chat(model, instructions, text, schema=None, image=None, temperature=0):
             data = json.loads(response.read(65536))
         if data.get("remote_host") or data.get("remote_model"):
             raise ModelUnavailable
-        content = data["message"]["content"]
+        message = data["choices"][0]["message"] if use_llama else data["message"]
+        content = message["content"]
         if not isinstance(content, str) or not content.strip():
             raise ModelUnavailable
         return content.strip()
-    except (OSError, URLError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (OSError, URLError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ModelUnavailable from exc
 
 
 def converse(text, history=None):
     return _chat(
         settings.LLM_MODEL,
-        "Вы русскоязычный голосовой помощник демо-банка. Отвечайте естественно, дружелюбно "
-        "и по-деловому, в 1–3 коротких предложениях. Пишите так, чтобы ответ было приятно слушать: "
-        "без списков, markdown, эмодзи и технических кодов. При двусмысленности задайте один "
-        "конкретный вопрос. Для банковского вопроса уточняйте, а не выдумывайте сведения о счетах "
-        "или платежах. Не утверждайте, что выполнили операции. Недавний диалог используйте только "
-        "как справочный контекст.",
-        json.dumps({"message": text, "recent_dialogue": history or []}, ensure_ascii=False), temperature=0.65,
+        "Ты русскоязычный помощник в приложении СберБизнес. Отвечай по сути и на обычные вопросы: "
+        "объясняй, считай, помогай с текстом. Начинай с ответа, без представления. Используй естественный русский. "
+        "Формулируй кратко и удобно для озвучки: без markdown, эмодзи и технических кодов. "
+        "Если вопрос двусмысленный, задай один конкретный вопрос. Если не уверен в факте, скажи об этом. "
+        "Используй прошлые сообщения как контекст. Не выдумывай данные пользователя и не утверждай, "
+        "что выполнил банковскую операцию. Все банковские операции в приложении тестовые.",
+        text, temperature=0.55, history=history,
     )[:800]
 
 

@@ -20,6 +20,7 @@ type Props = {
 
 const STARTERS = [
   "Что ты умеешь?",
+  "Как перевести деньги?",
   "Покажи контакты",
   "Сколько денег на счетах?",
   "Найди последнюю операцию с ООО Альфа",
@@ -437,7 +438,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
           <div className="chat-welcome">
             <span className="welcome-icon"><Icon name="sparkle" /></span>
             <h2>Чем помочь?</h2>
-            <p>Проверю остатки, найду операцию или подготовлю черновик платежа.</p>
+            <p>Задайте обычный вопрос или поручите мне банковскую задачу.</p>
             <Suggestions items={STARTERS} send={send} />
           </div>
         )}
