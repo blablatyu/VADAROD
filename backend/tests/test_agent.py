@@ -129,6 +129,25 @@ class SpeechStatusTests(SimpleTestCase):
 
 @override_settings(LLM_PROVIDER="none")
 class AgentFlowTests(TestCase):
+    @override_settings(LLM_PROVIDER="llama.cpp")
+    def test_explicit_recipient_replaces_previous_contact_without_model(self):
+        self._say("Найди ООО Бета")
+        with patch("agent.llm.converse", side_effect=AssertionError("Should use banking workflow")):
+            answer = self._say("отправь 200 рублей альфа")
+        self.assertIn("назначение", answer["reply"])
+        self.assertIsNone(self._say("подтвердить")["draft"])
+        self.assertEqual(self._say("за бумагу")["draft"]["recipient_name"], "ООО Альфа")
+
+    def test_added_contact_account_is_private_to_profile(self):
+        endpoint = "/api/v1/counterparties?client_id=20"
+        iban = "BY00TEST00000000000000000002"
+        response = self.client.post(endpoint, {"contact_id": "CP-005", "iban": iban}, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        own = self.client.get(endpoint + "&query=CP-005").json()["counterparties"][0]
+        other = self.client.get("/api/v1/counterparties?client_id=21&query=CP-005").json()["counterparties"][0]
+        self.assertIn(iban, own["accounts"])
+        self.assertNotIn(iban, other["accounts"])
+
     def test_partial_name_and_scaled_amount(self):
         self.assertIn("ООО Альфа", self._say("Найди ООО Альф")["reply"])
         reply = self._say("250 тысяч рублей на ООО Альфа")

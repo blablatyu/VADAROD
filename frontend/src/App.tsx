@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Chat } from "./components/Chat";
+import { Contacts } from "./components/Contacts";
 import { localRussianVoices, sortRussianVoices } from "./voice";
 import { formatMoney, Home, TransactionList } from "./components/Home";
 import { Icon, type IconName } from "./components/Icon";
 import type { Account, BankTransaction, Client, Payment, SpeechStatus } from "./types";
 
-type Tab = "home" | "history" | "payments" | "assistant";
+type Tab = "home" | "history" | "payments" | "assistant" | "contacts";
 type Theme = "system" | "light" | "dark";
 type Overview = {
   clientId: number;
@@ -161,7 +162,7 @@ export function App() {
 
   const client = clients.find((candidate) => candidate.id === clientId);
   const data = overview?.clientId === clientId ? overview : null;
-  const activeTab = TABS.findIndex((item) => item.id === tab);
+  const activeTab = TABS.findIndex((item) => item.id === (tab === "contacts" ? "payments" : tab));
   const controls = (
     <>
       <section className="control-group assistant-setting">
@@ -300,10 +301,12 @@ export function App() {
                     <button className="btn btn-primary new-payment" type="button" onClick={() => openAssistant("Подготовь платёж")}>
                       <Icon name="transfer" /> Новый платёж
                     </button>
+                    <button className="btn btn-ghost new-payment" type="button" onClick={() => setTab("contacts")}>Справочник</button>
                     {error ? <p className="check check-error" role="alert">{error}</p> :
                       <PaymentsList payments={data?.payments ?? null} />}
                   </div>
                 )}
+                {tab === "contacts" && <div className="screen"><Contacts key={clientId} clientId={clientId} onBack={() => setTab("payments")} /></div>}
                 <div className="screen chat-screen" hidden={tab !== "assistant"}>
                   {assistantEnabled
                     ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri}

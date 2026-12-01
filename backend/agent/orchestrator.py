@@ -304,6 +304,7 @@ def _offer_contact(intent, steps):
     result = _reply("Контакт не найден. Уточните имя или выберите «Добавить контакт». Понадобятся демо-УНП и IBAN.",
                     steps, clarification=True)
     result["suggestions"] = [f"Добавить контакт {query}" if query else "Добавить контакт"]
+    result["contact_form"] = {"name": query or ""}
     return result
 
 
@@ -653,7 +654,9 @@ def _process_message(session: ChatSession, text: str):
             "Я здесь и готов помочь. Что посмотрим?",
             "На связи. Можем проверить остатки, операции или подготовить платёж.",
         )))
-    if normalized in {"да", "подтверждаю", "отправляй", "нет", "отмена", "отмени"} and (session.pending or session.last_payment_id):
+    if normalized in {"подтвердить", "подтвердить платеж", "подтверждаю", "отправляй"}:
+        return _reply("Проверьте получателя и сумму и нажмите «Подтвердить» в карточке черновика.")
+    if normalized in {"да", "нет", "отмена", "отмени"} and (session.pending or session.last_payment_id):
         if normalized in {"нет", "отмена", "отмени"} and session.pending:
             session.pending = {}
             session.save(update_fields=["pending"])
@@ -674,7 +677,7 @@ def _process_message(session: ChatSession, text: str):
     free_dialogue = translation or ((not pending or general_question) and not _BANKING_TERMS.search(normalized))
     if settings.LLM_PROVIDER == "llama.cpp" and free_dialogue:
         explicit_bank_request = summary_requested or period_follow_up or rules["intent"] in {
-            "CONTACTS", "HELP", "BALANCE", "PAYMENT_STATUS", "FORECAST", "GREETING"
+            "CONTACTS", "HELP", "BALANCE", "PAYMENT_STATUS", "FORECAST", "GREETING", "PREPARE_PAYMENT"
         } or re.fullmatch(r"почему (?:ты )?так решил|как (?:ты )?посчитал", normalized) or re.fullmatch(
             r"(?:покажи|найди)(?: мне)? (?:операции|историю|прогноз)(?: за .+)?", normalized
         )
@@ -705,7 +708,8 @@ def _process_message(session: ChatSession, text: str):
         if days:
             intent = {**previous_period, "days": days}
     if rules["intent"] in {"CONTACTS", "HELP"} or parser.PHONE_RE.search(text) or (
-        rules["intent"] == "PREPARE_PAYMENT" and parser.SCALED_AMOUNT_RE.search(text)
+        rules["intent"] == "PREPARE_PAYMENT" and intent["intent"] != "PREPARE_PAYMENT"
+        and (rules["counterparty_query"] or rules["counterparty_id"])
     ):
         intent = rules
     elif pending and rules["intent"] in {"UNKNOWN", "FIND_COUNTERPARTY"} and not re.search(

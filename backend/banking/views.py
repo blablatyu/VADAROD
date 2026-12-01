@@ -43,8 +43,17 @@ def transactions(request):
     )
 
 
-@api(["GET"])
+@api(["GET", "POST"])
 def counterparties(request):
     client_id = query_int(request, "client_id")
+    if request.method == "POST":
+        data = json_body(request)
+        iban = require_str(data, "iban", max_length=28).upper()
+        if "contact_id" in data:
+            services.add_demo_contact_account(client_id, require_str(data, "contact_id", max_length=20), iban)
+        else:
+            services.create_demo_contact(client_id, require_str(data, "name", max_length=120),
+                                         require_str(data, "unp", max_length=9), iban)
+        return ok({"saved": True})
     query = request.GET.get("query", "")
     return ok({"counterparties": services.search_counterparties(client_id, query)})
