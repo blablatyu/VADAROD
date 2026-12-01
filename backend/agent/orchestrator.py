@@ -453,6 +453,7 @@ def _dispatch(session, intent):
 
 
 _CONTEXT_INTENTS = {"PREPARE_PAYMENT", "REPEAT_PAYMENT", "FIND_COUNTERPARTY", "TRANSACTIONS", "FORECAST"}
+_PERIOD_INTENTS = {"TRANSACTIONS", "FORECAST", "SUMMARY"}
 
 
 def _continue_request(text, intent, pending):
@@ -487,10 +488,20 @@ def _save_context(session, intent, result, keep_pending=False):
         summaries = [step["title"] + (f" — {step['error']}" if step["error"] else "") for step in result["steps"]]
         prefix = "Шаги: " + " → ".join(summaries) + ".\n\n" if summaries else ""
         session.last_explanation = prefix + result["reply"]
-    session.save(update_fields=["pending", "last_explanation"])
+    if kind in _PERIOD_INTENTS:
+        session.memory["last_period_intent"] = intent
+    session.save(update_fields=["pending", "last_explanation", "memory"])
 
 
 def process_message(session: ChatSession, text: str):
+    result = _process_message(session, text)
+    turns = session.memory.get("turns", [])
+    session.memory["turns"] = [*turns, {"user": text[:1000], "assistant": result["reply"][:1200]}][-40:]
+    session.save(update_fields=["memory"])
+    return result
+
+
+def _process_message(session: ChatSession, text: str):
     normalized = parser._norm(text).strip(" .!?")
     if re.fullmatch(r"(?:(?:привет|здравствуй(?:те)?|добрый день)[, !.]+)?(?:как дела|как ты|как настроение)", normalized):
         return _reply(choice((
@@ -510,21 +521,27 @@ def process_message(session: ChatSession, text: str):
     pending = session.pending
     mode = "demo-rules"
     intent = parser.parse(text)
+    recent = session.memory.get("turns", [])[-8:]
     if settings.LLM_PROVIDER == "ollama":
         try:
-            intent = llm.plan(text, pending, session.last_counterparty_id)
+            intent = llm.plan(text, pending, session.last_counterparty_id, recent)
             mode = "local-llm"
         except llm.ModelUnavailable:
             mode = "llm-fallback"
     if re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized):
         intent["intent"] = "SUMMARY"
+    previous_period = session.memory.get("last_period_intent")
+    if previous_period and not pending and re.fullmatch(r"(?:а )?за (?:последние )?(?:\d+\s*(?:день|дня|дней)|неделю)", normalized):
+        days = parser.parse(text)["days"]
+        if days:
+            intent = {**previous_period, "days": days}
     intent = _continue_request(text, intent, pending)
     if intent["intent"] == "TRANSACTIONS":
         intent["latest_only"] = bool(re.search(r"последн(?:яя|юю|ий|его|ее)|крайнюю", normalized)) or intent.get("latest_only", False)
     result = _dispatch(session, intent)
     if intent["intent"] in {"GREETING", "UNKNOWN", "HELP"} and mode == "local-llm":
         try:
-            result = _reply(llm.converse(text))
+            result = _reply(llm.converse(text, recent))
         except llm.ModelUnavailable:
             mode = "llm-fallback"
     _save_context(session, intent, result, keep_pending=intent["intent"] in {"EXPLAIN", "WHY_REJECTED"})
