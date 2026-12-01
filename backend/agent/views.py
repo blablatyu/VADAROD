@@ -1,7 +1,7 @@
 from common.http import ApiError, api, json_body, ok, query_int, require_int, require_str
 from banking.services import get_client
 
-from . import orchestrator
+from . import orchestrator, receipts
 from .models import ChatSession
 
 
@@ -36,6 +36,16 @@ def chat(request):
         session = ChatSession.objects.create(client_id=client_id)
     reply = orchestrator.process_message(session, message)
     return ok({"session": _session_payload(session), "reply": reply})
+
+
+@api(["POST"])
+def receipt(request):
+    client_id = query_int(request, "client_id")
+    get_client(client_id)
+    fields = receipts.extract(request.FILES.get("receipt"))
+    session_id = request.POST.get("session_id")
+    session = _get_session(session_id, client_id) if session_id else ChatSession.objects.create(client_id=client_id)
+    return ok({"session": _session_payload(session), "reply": orchestrator.process_receipt(session, fields)})
 
 
 @api(["GET"])

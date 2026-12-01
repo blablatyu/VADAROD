@@ -54,6 +54,12 @@ export function App() {
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState<number | null>(null);
   const [tab, setTab] = useState<Tab>("home");
+  const [disabledProfiles, setDisabledProfiles] = useState<number[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem("demo-disabled-assistant") ?? "[]");
+      return Array.isArray(saved) ? saved.filter((id): id is number => Number.isInteger(id)) : [];
+    } catch { return []; }
+  });
   const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<{ text: string }>();
@@ -108,8 +114,17 @@ export function App() {
   }
 
   function openAssistant(text?: string) {
-    if (text) setPrompt({ text });
+    if (text && assistantEnabled) setPrompt({ text });
     setTab("assistant");
+  }
+
+  const assistantEnabled = clientId === null || !disabledProfiles.includes(clientId);
+  function toggleAssistant() {
+    if (clientId === null) return;
+    const next = assistantEnabled ? [...disabledProfiles, clientId] : disabledProfiles.filter(id => id !== clientId);
+    setDisabledProfiles(next);
+    localStorage.setItem("demo-disabled-assistant", JSON.stringify(next));
+    setPrompt(undefined);
   }
 
   const client = clients.find((candidate) => candidate.id === clientId);
@@ -117,6 +132,12 @@ export function App() {
   const activeTab = TABS.findIndex((item) => item.id === tab);
   const controls = (
     <>
+      <section className="control-group assistant-setting">
+        <button type="button" className="switch-row" role="switch" aria-checked={assistantEnabled}
+          disabled={clientId === null} onClick={toggleAssistant}>
+          ИИ-помощник <span aria-hidden="true" />
+        </button>
+      </section>
       <section className="control-group">
         <h2 className="control-label">Оформление</h2>
         <div className="segmented" role="group" aria-label="Тема оформления">
@@ -158,6 +179,7 @@ export function App() {
       </aside>
       <div className="device">
         <div className="app">
+          <div className="phone-chrome" aria-hidden="true"><span /><i /></div>
           <header className="topbar">
             <div className="brand">
               <span className="logo"><Icon name="building" /></span>
@@ -213,7 +235,11 @@ export function App() {
                   </div>
                 )}
                 <div className="screen chat-screen" hidden={tab !== "assistant"}>
-                  <Chat key={clientId} clientId={clientId} prompt={prompt} onPaymentChanged={refresh} />
+                  {assistantEnabled
+                    ? <Chat key={clientId} clientId={clientId} prompt={prompt} onPaymentChanged={refresh} />
+                    : <div className="empty-state"><h1 className="page-title">Помощник выключен</h1>
+                        <button className="btn btn-primary" type="button" onClick={toggleAssistant}>Включить помощника</button>
+                      </div>}
                 </div>
               </>
             )}

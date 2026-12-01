@@ -19,7 +19,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(`/api${path}`, {
       ...init,
-      headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+      headers: { ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...(init?.headers ?? {}) },
     });
   } catch {
     throw new ApiError("NETWORK_ERROR", "Нет связи с сервером. Результат операции неизвестен — проверьте историю платежей.");
@@ -58,6 +58,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ client_id: clientId, message, session_id: sessionId }),
     }),
+  receipt: (clientId: number, file: File, sessionId?: string) => {
+    const body = new FormData();
+    body.set("receipt", file);
+    if (sessionId) body.set("session_id", sessionId);
+    return request<ChatResponse>(`/v1/chat/receipt?client_id=${clientId}`, { method: "POST", body });
+  },
 };
 
 export function newIdempotencyKey(): string {

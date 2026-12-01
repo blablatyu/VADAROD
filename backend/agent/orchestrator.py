@@ -4,6 +4,7 @@
 """
 
 import re
+from random import choice
 from decimal import Decimal
 
 from django.conf import settings
@@ -126,6 +127,29 @@ def handle_transactions(session, intent, steps):
     if len(txs) > 10 and not intent.get("latest_only"):
         text += "\n\nПоказаны 10 последних операций. Уточните период или контрагента, чтобы сузить поиск."
     return _reply(text, steps)
+
+
+def handle_summary(session, intent, steps):
+    days = intent["days"] or 30
+    step = run_tool("get_transactions", {"client_id": session.client_id, "days": days, "limit": 200}, "Сверяю поступления и расходы")
+    steps.append(step)
+    if not _ok(step):
+        return _reply(f"Не удалось построить сводку. {step['error']}", steps)
+    result = step["result"]
+    rows = result["transactions"]
+    if not rows:
+        return _reply("За этот период операций нет. Попробуйте увеличить период.", steps)
+    if len(rows) == 200:
+        return _reply("Для сводки выбрано слишком много операций. Укажите более короткий период.", steps)
+    incoming = sum(Decimal(row["amount"]) for row in rows if row["direction"] == "IN")
+    outgoing = sum(Decimal(row["amount"]) for row in rows if row["direction"] == "OUT")
+    currency = settings.DEMO_CURRENCY
+    return _reply(
+        f"Сводка с {result['date_from']} по {result['date_to']} · {len(rows)} операций\n\n"
+        f"Поступления: {money(incoming)} {currency}\nРасходы: {money(outgoing)} {currency}\n"
+        f"Разница: {money(incoming - outgoing)} {currency}\n\nПо истории исполненных операций демо-банка.",
+        steps,
+    )
 
 
 def handle_repeat(session, intent, steps):
@@ -407,6 +431,8 @@ def _dispatch(session, intent):
         return handle_balance(session, steps)
     if kind == "TRANSACTIONS":
         return handle_transactions(session, intent, steps)
+    if kind == "SUMMARY":
+        return handle_summary(session, intent, steps)
     if kind == "FORECAST":
         return handle_forecast(session, intent, steps)
     if kind == "REPEAT_PAYMENT":
@@ -457,7 +483,7 @@ def _save_context(session, intent, result, keep_pending=False):
     kind = intent["intent"]
     if not keep_pending:
         session.pending = intent if kind in _CONTEXT_INTENTS and result["clarification"] else {}
-    if kind in _CONTEXT_INTENTS or kind == "BALANCE" or kind == "PAYMENT_STATUS":
+    if kind in _CONTEXT_INTENTS or kind in {"BALANCE", "PAYMENT_STATUS", "SUMMARY"}:
         summaries = [step["title"] + (f" — {step['error']}" if step["error"] else "") for step in result["steps"]]
         prefix = "Шаги: " + " → ".join(summaries) + ".\n\n" if summaries else ""
         session.last_explanation = prefix + result["reply"]
@@ -466,6 +492,14 @@ def _save_context(session, intent, result, keep_pending=False):
 
 def process_message(session: ChatSession, text: str):
     normalized = parser._norm(text).strip(" .!?")
+    if re.fullmatch(r"(?:(?:привет|здравствуй(?:те)?|добрый день)[, !.]+)?(?:как дела|как ты|как настроение)", normalized):
+        return _reply(choice((
+            "Привет! Всё хорошо. Давай вернёмся к работе. С чего начнём?",
+            "Всё в порядке, спасибо! Что посмотрим сегодня?",
+            "Спасибо, что спросили. Я на связи. Чем помочь с делами?",
+        )))
+    if re.fullmatch(r"(?:спасибо(?: большое)?|благодарю|очень помог(?:ла)?)", normalized):
+        return _reply(choice(("Пожалуйста! Если понадобится помощь, я на связи.", "Всегда пожалуйста. Что ещё посмотрим?")))
     if normalized in {"да", "подтверждаю", "отправляй", "нет", "отмена", "отмени"}:
         if normalized in {"нет", "отмена", "отмени"} and session.pending:
             session.pending = {}
@@ -482,10 +516,41 @@ def process_message(session: ChatSession, text: str):
             mode = "local-llm"
         except llm.ModelUnavailable:
             mode = "llm-fallback"
+    if re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized):
+        intent["intent"] = "SUMMARY"
     intent = _continue_request(text, intent, pending)
     if intent["intent"] == "TRANSACTIONS":
         intent["latest_only"] = bool(re.search(r"последн(?:яя|юю|ий|его|ее)|крайнюю", normalized)) or intent.get("latest_only", False)
     result = _dispatch(session, intent)
+    if intent["intent"] in {"GREETING", "UNKNOWN", "HELP"} and mode == "local-llm":
+        try:
+            result = _reply(llm.converse(text))
+        except llm.ModelUnavailable:
+            mode = "llm-fallback"
     _save_context(session, intent, result, keep_pending=intent["intent"] in {"EXPLAIN", "WHY_REJECTED"})
     result["mode"] = mode
+    return result
+
+
+def process_receipt(session, fields):
+    intent = {**parser.parse(""), **fields, "intent": "PREPARE_PAYMENT"}
+    steps = []
+    query = fields["counterparty_query"]
+    step = run_tool("get_counterparties", {"client_id": session.client_id, "query": query}, "Сверяю получателя из чека")
+    steps.append(step)
+    if not _ok(step):
+        return _reply(f"Не удалось проверить получателя из чека. {step['error']}", steps)
+    candidates = [
+        cp for cp in step["result"]["counterparties"]
+        if parser._norm(query) in {parser._norm(cp["name"]), cp["id"].lower(), cp["unp"]}
+    ]
+    if len(candidates) != 1:
+        intent["counterparty_query"] = None
+        result = _reply("Получатель из чека не совпал со справочником. Укажите его точное название, УНП или номер CP.", steps, clarification=True)
+    else:
+        intent["counterparty_id"] = candidates[0]["id"]
+        result = handle_prepare(session, intent, steps, counterparty=candidates[0])
+    _save_context(session, intent, result)
+    if result["draft"]:
+        result["reply"] = "Подготовил черновик по чеку. Сверьте сумму, получателя и назначение.\n\n" + result["reply"]
     return result

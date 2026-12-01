@@ -1,4 +1,5 @@
 const paths = {
+  attachment: "m7 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9m-4 10-1 1a1.4 1.4 0 0 0 2 2l8-8",
   home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM9 21v-7h6v7",
   history: "M4 5v5h5M4.6 9a8 8 0 1 1-.2 6M12 8v4l3 2",
   transfer: "M3 7h17m-4-4 4 4-4 4m5 6H4m4-4-4 4 4 4",

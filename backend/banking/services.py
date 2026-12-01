@@ -74,6 +74,10 @@ def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=N
     ]
 
 
+def latest_payment_date(client_id):
+    return BankTransaction.objects.filter(client_id=client_id).exclude(payment_id="").values_list("date", flat=True).first()
+
+
 def search_counterparties(client_id, query=""):
     client = get_client(client_id)
     linked_ids = set(client.counterparties.values_list("id", flat=True))

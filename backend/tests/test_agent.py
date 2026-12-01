@@ -3,6 +3,7 @@ import json
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.core.files.uploadedfile import SimpleUploadedFile
 
 from agent import llm, orchestrator, parser
 from agent.models import ChatSession
@@ -65,6 +66,23 @@ class AgentFlowTests(TestCase):
 
     def _balance(self):
         return Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance
+
+    def test_receipt_creates_only_a_reviewable_draft(self):
+        before = self._balance()
+        receipt = SimpleUploadedFile("receipt.txt", "Получатель: ООО Альфа\nИтого: 25,15 BYN\nНазначение: Бумага\n".encode())
+        response = self.client.post("/api/v1/chat/receipt?client_id=20", {"receipt": receipt})
+        self.assertEqual(response.status_code, 200)
+        draft = response.json()["reply"]["draft"]
+        self.assertEqual(draft["amount"], "25.15")
+        self.assertEqual(draft["purpose"], "Бумага")
+        self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(self._balance(), before)
+
+    def test_summary_reads_current_history_for_its_profile(self):
+        reply = self._say("Покажи сводку за последние 14 дней")
+        self.assertIn("Поступления: 5620.00", reply["reply"])
+        self.assertIn("Расходы: 18391.30", reply["reply"])
+        self.assertNotIn("42830.00", reply["reply"])
 
     def test_greeting_gets_friendly_reply(self):
         reply = self._say("привет")
