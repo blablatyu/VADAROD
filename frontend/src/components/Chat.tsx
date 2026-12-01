@@ -51,6 +51,24 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
   const clearing = useRef(false);
   const [clearPending, setClearPending] = useState(false);
   const [clearError, setClearError] = useState("");
+
+  function openClearDialog() {
+    const dialog = clearDialog.current;
+    const phone = dialog?.closest(".app");
+    if (!dialog || !phone) return;
+    const position = () => {
+      const { left, top, width, height } = phone.getBoundingClientRect();
+      dialog.style.setProperty("--phone-center-x", `${left + width / 2}px`);
+      dialog.style.setProperty("--phone-center-y", `${top + height / 2}px`);
+      dialog.style.setProperty("--phone-width", `${width}px`);
+      dialog.style.setProperty("--phone-height", `${height}px`);
+    };
+    position();
+    setClearError("");
+    dialog.showModal();
+    window.addEventListener("resize", position);
+    dialog.addEventListener("close", () => window.removeEventListener("resize", position), { once: true });
+  }
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const nextId = useRef((saved.messages[saved.messages.length - 1]?.id ?? 0) + 1);
   const sending = useRef(false);
@@ -221,7 +239,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
           <span className="badge-sim">Локальная модель</span>}
         {!voiceMode && <button className="icon-btn clear-chat-button" type="button" disabled={pending || !messages.length}
           aria-label="Очистить историю чата" title="Очистить историю чата"
-          onClick={() => { setClearError(""); clearDialog.current?.showModal(); }}>
+          onClick={openClearDialog}>
           <Icon name="trash" />
         </button>}
       </div>

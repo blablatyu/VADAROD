@@ -204,6 +204,15 @@ svg { width: 1.25rem; height: 1.25rem; display: block; flex-shrink: 0; }
 .chat-heading .page-title { margin-bottom: 0; }
 .clear-chat-button { width: 36px; height: 36px; margin-left: auto; }
 .clear-chat-button svg { width: 17px; height: 17px; }
+.app:has(.clear-chat-dialog[open])::after {
+  content: ""; position: absolute; inset: 0; z-index: 20; background: rgb(0 0 0 / 57%); backdrop-filter: blur(4px);
+}
+.clear-chat-dialog {
+  position: fixed; inset: auto; margin: 0;
+  left: var(--phone-center-x); top: var(--phone-center-y); transform: translate(-50%, -50%);
+  width: min(320px, calc(var(--phone-width) - 36px)); max-height: calc(var(--phone-height) - 36px);
+}
+.clear-chat-dialog::backdrop { background: transparent; backdrop-filter: none; }
 .clear-chat-dialog h2 { font-size: 1.05rem; line-height: 1.4; margin: 0 0 14px; }
 .chat-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; display: flex; flex-direction: column; gap: 10px; padding: 0 1px 14px; }
 .chat-welcome { text-align: center; padding: 24px 12px 12px; margin: auto 0; }
