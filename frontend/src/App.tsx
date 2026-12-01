@@ -1,60 +1,52 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Chat } from "./components/Chat";
-import { Home } from "./components/Home";
-import type { Account, Client, Payment } from "./types";
+import { formatMoney, Home, TransactionList } from "./components/Home";
+import { Icon, type IconName } from "./components/Icon";
+import type { Account, BankTransaction, Client, Payment } from "./types";
 
-type Tab = "home" | "payments" | "assistant" | "documents" | "more";
+type Tab = "home" | "history" | "payments" | "assistant";
 type Theme = "system" | "light" | "dark";
+type Overview = {
+  clientId: number;
+  accounts: Account[];
+  payments: Payment[];
+  transactions: BankTransaction[];
+};
 
 const THEME_KEY = "sber-demo-theme";
-
-const TABS: { id: Tab; label: string; icon: string }[] = [
-  { id: "home", label: "Главный", icon: "⌂" },
-  { id: "payments", label: "Платежи", icon: "₽" },
-  { id: "assistant", label: "Помощник", icon: "✦" },
-  { id: "documents", label: "Документы", icon: "▤" },
-  { id: "more", label: "Ещё", icon: "⋯" },
+const TABS: { id: Tab; label: string; icon: IconName }[] = [
+  { id: "home", label: "Главная", icon: "home" },
+  { id: "history", label: "Операции", icon: "history" },
+  { id: "payments", label: "Платежи", icon: "transfer" },
+  { id: "assistant", label: "Помощник", icon: "sparkle" },
 ];
-
-const THEMES: { id: Theme; label: string; icon: string }[] = [
-  { id: "system", label: "Системная", icon: "◐" },
-  { id: "light", label: "Светлая", icon: "☀" },
-  { id: "dark", label: "Тёмная", icon: "☾" },
+const THEMES: { id: Theme; label: string; icon: IconName }[] = [
+  { id: "system", label: "Система", icon: "system" },
+  { id: "light", label: "Светлая", icon: "sun" },
+  { id: "dark", label: "Тёмная", icon: "moon" },
 ];
-
-function initials(name: string) {
-  return name
-    .replace(/^(ИП|ООО|ОАО|ЗАО|РУП|УП)\s+/i, "")
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0] ?? "")
-    .join("")
-    .toUpperCase();
-}
 
 function useTheme() {
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = window.localStorage.getItem(THEME_KEY);
-    return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
+    return saved === "light" || saved === "dark" || saved === "system" ? saved : "dark";
   });
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
-      const resolved = theme === "system" ? (media.matches ? "dark" : "light") : theme;
-      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.theme = theme === "system" ? (media.matches ? "dark" : "light") : theme;
     };
     apply();
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, [theme]);
 
-  const change = (next: Theme) => {
+  function change(next: Theme) {
     window.localStorage.setItem(THEME_KEY, next);
     setTheme(next);
-  };
-
+  }
   return { theme, change };
 }
 
@@ -62,184 +54,179 @@ export function App() {
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState<number | null>(null);
   const [tab, setTab] = useState<Tab>("home");
-  const [accounts, setAccounts] = useState<Account[] | null>(null);
-  const [payments, setPayments] = useState<Payment[] | null>(null);
+  const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState<{ text: string }>();
+  const version = useRef(0);
+  const selectedClient = useRef<number | null>(null);
+  const content = useRef<HTMLElement>(null);
+  const settingsDialog = useRef<HTMLDialogElement>(null);
   const { theme, change: changeTheme } = useTheme();
 
   useEffect(() => {
-    api
-      .clients()
-      .then((res) => {
-        setClients(res.clients);
-        setClientId(res.clients[0]?.id ?? null);
-      })
-      .catch(() => setError("Сервер недоступен. Запустите backend (см. README)."));
+    api.clients().then(({ clients }) => {
+      setClients(clients);
+      selectedClient.current = clients[0]?.id ?? null;
+      setClientId(selectedClient.current);
+      if (!clients.length) setError("Нет профилей. Загрузите демо-данные.");
+    }).catch(() => setError("Сервер недоступен. Запустите backend."));
   }, []);
 
   const refresh = useCallback(async () => {
-    if (clientId === null) return;
+    if (clientId === null || clientId !== selectedClient.current) return;
+    const requestVersion = ++version.current;
     try {
-      const [acc, pay] = await Promise.all([api.accounts(clientId), api.payments(clientId)]);
-      setAccounts(acc.accounts);
-      setPayments(pay.payments);
+      const [acc, pay, tx] = await Promise.all([
+        api.accounts(clientId), api.payments(clientId), api.transactions(clientId),
+      ]);
+      if (requestVersion !== version.current) return;
+      setOverview({ clientId, accounts: acc.accounts, payments: pay.payments, transactions: tx.transactions });
       setError(null);
     } catch {
-      setError("Не удалось загрузить данные из банка (имитация).");
+      if (requestVersion === version.current) setError("Не удалось загрузить данные демо-банка.");
     }
   }, [clientId]);
 
   useEffect(() => {
-    setAccounts(null);
-    setPayments(null);
     void refresh();
+    return () => { version.current++; };
   }, [refresh]);
 
   useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 2500);
-    return () => window.clearTimeout(t);
-  }, [toast]);
+    if (content.current) content.current.scrollTop = 0;
+  }, [tab, clientId]);
 
-  function selectTab(next: Tab) {
-    if (next === "documents" || next === "more") {
-      setToast("Раздел не входит в демо-прототип");
-      return;
+  function selectClient(id: number) {
+    if (id !== clientId) {
+      version.current++;
+      selectedClient.current = id;
+      setError(null);
+      setPrompt(undefined);
+      setClientId(id);
     }
-    setTab(next);
+    settingsDialog.current?.close();
   }
 
-  const client = clients.find((c) => c.id === clientId);
-  const clock = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  function openAssistant(text?: string) {
+    if (text) setPrompt({ text });
+    setTab("assistant");
+  }
+
+  const client = clients.find((candidate) => candidate.id === clientId);
+  const data = overview?.clientId === clientId ? overview : null;
+  const activeTab = TABS.findIndex((item) => item.id === tab);
+  const controls = (
+    <>
+      <section className="control-group">
+        <h2 className="control-label">Оформление</h2>
+        <div className="segmented" role="group" aria-label="Тема оформления">
+          {THEMES.map((item) => (
+            <button key={item.id} type="button" className={theme === item.id ? "is-on" : ""}
+              aria-pressed={theme === item.id} onClick={() => changeTheme(item.id)}>
+              <Icon name={item.icon} />
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className="control-group">
+        <h2 className="control-label">Профиль</h2>
+        <div className="profiles">
+          {clients.map((item) => (
+            <button key={item.id} type="button" className={`profile ${item.id === clientId ? "is-on" : ""}`}
+              onClick={() => selectClient(item.id)} aria-pressed={item.id === clientId}>
+              <span className="avatar"><Icon name="building" /></span>
+              <span className="profile-name">{item.name}</span>
+              <span className="profile-dot" aria-hidden="true" />
+            </button>
+          ))}
+          {!clients.length && <p className="muted small">{error ?? "Загружаем профили…"}</p>}
+        </div>
+      </section>
+    </>
+  );
 
   return (
     <div className="stage">
-      <div className="aurora aurora-a" aria-hidden="true" />
-      <div className="aurora aurora-b" aria-hidden="true" />
-
-      <aside className="controls" aria-label="Панель управления демо">
+      <aside className="controls" aria-label="Настройки демонстрации">
         <div className="controls-head">
           <span className="controls-kicker">Демо-стенд</span>
-          <h1>AI-помощник СберБизнес</h1>
-          <p>
-            Переключатели ниже — часть демонстрации. В самом приложении их нет, как и в настоящем
-            СберБизнесе.
-          </p>
+          <h2>СберБизнес</h2>
+          <p>Тестовая среда для работы со счетами и платежами.</p>
         </div>
-
-        <section className="control-group">
-          <h2 className="control-label">Оформление</h2>
-          <div className="segmented" role="group" aria-label="Тема оформления">
-            {THEMES.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={theme === t.id ? "is-on" : ""}
-                aria-pressed={theme === t.id}
-                onClick={() => changeTheme(t.id)}
-              >
-                <span className="seg-icon" aria-hidden="true">
-                  {t.icon}
-                </span>
-                <span>{t.label}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="control-group">
-          <h2 className="control-label">Профиль</h2>
-          <div className="profiles">
-            {clients.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={`profile ${c.id === clientId ? "is-on" : ""}`}
-                onClick={() => setClientId(c.id)}
-                aria-pressed={c.id === clientId}
-              >
-                <span className="avatar" aria-hidden="true">
-                  {initials(c.name)}
-                </span>
-                <span className="profile-text">
-                  <span className="profile-name">{c.name}</span>
-                  <span className="profile-meta">ID {c.id}</span>
-                </span>
-                <span className="profile-dot" aria-hidden="true" />
-              </button>
-            ))}
-            {clients.length === 0 && <p className="muted small">Загрузка профилей…</p>}
-          </div>
-        </section>
-
-        <p className="controls-note">
-          Платёж выполняется только после кнопки «Подтвердить». Всё это имитация банка.
-        </p>
+        {controls}
       </aside>
-
       <div className="device">
         <div className="app">
-          <div className="statusbar" aria-hidden="true">
-            <span>{clock}</span>
-            <span className="island" />
-            <span className="status-icons">●●● ▮</span>
-          </div>
-
           <header className="topbar">
             <div className="brand">
-              <span className="logo">СБ</span>
+              <span className="logo"><Icon name="building" /></span>
               <div>
                 <div className="brand-title">СберБизнес</div>
-                <div className="brand-sub">{client?.name ?? "Загрузка…"}</div>
+                <div className="brand-sub">{client?.name ?? "Банк для бизнеса"}</div>
               </div>
             </div>
-            <span className="badge-sim">Демо · имитация</span>
+            <div className="topbar-actions">
+              <span className="badge-sim">Имитация банка</span>
+              <button type="button" className="icon-btn settings-toggle" aria-label="Настройки демонстрации"
+                onClick={() => settingsDialog.current?.showModal()}>
+                <Icon name="settings" />
+              </button>
+            </div>
           </header>
+          <dialog className="settings-dialog" ref={settingsDialog} aria-labelledby="dialog-title">
+            <div className="section-head">
+              <h2 id="dialog-title">Демо-стенд</h2>
+              <form method="dialog">
+                <button type="submit" className="icon-btn" aria-label="Закрыть настройки"><Icon name="close" /></button>
+              </form>
+            </div>
+            {controls}
+          </dialog>
 
-          <main className="content">
+          <main className="content" ref={content}>
             {clientId === null ? (
-              <p className="check check-error">✕ {error ?? "Загрузка клиентов…"}</p>
+              error ? <p className="check check-error" role="alert">{error}</p> : <div className="skeleton" />
             ) : (
-              <div className="screen" key={`${tab}-${clientId}`}>
-                {tab === "home" ? (
-                  <Home
-                    clientName={client?.name ?? ""}
-                    accounts={accounts}
-                    payments={payments}
-                    error={error}
-                    onOpenAssistant={() => setTab("assistant")}
-                  />
-                ) : tab === "payments" ? (
-                  <PaymentsList payments={payments} />
-                ) : tab === "assistant" ? (
-                  <Chat key={clientId} clientId={clientId} onPaymentChanged={refresh} />
-                ) : (
-                  <p className="muted">Раздел недоступен в демо.</p>
+              <>
+                <div className="screen" hidden={tab !== "home"}>
+                  <Home key={clientId} accounts={data?.accounts ?? null} transactions={data?.transactions ?? null}
+                    error={error} onOpenAssistant={openAssistant} onOpenHistory={() => setTab("history")} />
+                </div>
+                {tab === "history" && (
+                  <div className="screen">
+                    <h1 className="page-title">Операции</h1>
+                    <div className="ledger-panel">
+                      {error ? <p className="check check-error" role="alert">{error}</p> :
+                        <TransactionList transactions={data?.transactions ?? null} />}
+                    </div>
+                  </div>
                 )}
-              </div>
+                {tab === "payments" && (
+                  <div className="screen">
+                    <h1 className="page-title">Платежи</h1>
+                    <button className="btn btn-primary new-payment" type="button" onClick={() => openAssistant("Подготовь платёж")}>
+                      <Icon name="transfer" /> Новый платёж
+                    </button>
+                    {error ? <p className="check check-error" role="alert">{error}</p> :
+                      <PaymentsList payments={data?.payments ?? null} />}
+                  </div>
+                )}
+                <div className="screen chat-screen" hidden={tab !== "assistant"}>
+                  <Chat key={clientId} clientId={clientId} prompt={prompt} onPaymentChanged={refresh} />
+                </div>
+              </>
             )}
           </main>
-
-          <nav className="bottom-nav" aria-label="Основная навигация">
-            {TABS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={`nav-item ${tab === t.id ? "is-active" : ""}`}
-                onClick={() => selectTab(t.id)}
-              >
-                <span className="nav-icon">{t.icon}</span>
-                <span>{t.label}</span>
+          <nav className="bottom-nav" aria-label="Основная навигация" data-active={activeTab}>
+            {TABS.map((item) => (
+              <button key={item.id} type="button" className={`nav-item ${tab === item.id ? "is-active" : ""}`}
+                aria-current={tab === item.id ? "page" : undefined} onClick={() => setTab(item.id)}>
+                <span className="nav-icon"><Icon name={item.icon} /></span>
+                <span>{item.label}</span>
               </button>
             ))}
           </nav>
-
-          {toast && (
-            <div className="toast" role="status">
-              {toast}
-            </div>
-          )}
         </div>
       </div>
     </div>
@@ -247,25 +234,21 @@ export function App() {
 }
 
 function PaymentsList({ payments }: { payments: Payment[] | null }) {
-  if (payments === null) return <div className="skeleton" />;
-  if (payments.length === 0)
-    return <p className="muted">Платежей пока нет. Подготовьте платёж в помощнике.</p>;
+  if (!payments) return <div className="skeleton" />;
+  if (!payments.length) return <p className="empty-state">Здесь появятся черновики и тестовые платежи.</p>;
   return (
-    <div>
-      <h2 className="section-title">История платежей (имитация)</h2>
-      {payments.map((p) => (
-        <div key={p.id} className="card row">
-          <div>
-            <div>{p.recipient_name}</div>
-            <div className="muted small mono">{p.id}</div>
-            <div className="muted small">{p.status_label}</div>
-            {p.error_message && <div className="check check-error small">✕ {p.error_message}</div>}
+    <ul className="ledger ledger-panel">
+      {payments.map((payment) => (
+        <li key={payment.id} className="ledger-entry">
+          <span className="ledger-icon"><Icon name="transfer" /></span>
+          <div className="ledger-detail">
+            <strong>{payment.recipient_name}</strong>
+            <span>{payment.status_label}</span>
+            {payment.error_message && <small className="check-error">{payment.error_message}</small>}
           </div>
-          <div className="amount">
-            {p.amount} {p.currency}
-          </div>
-        </div>
+          <strong className="amount">{formatMoney(payment.amount)} <small>{payment.currency}</small></strong>
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }

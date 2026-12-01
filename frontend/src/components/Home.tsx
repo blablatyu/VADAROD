@@ -1,66 +1,116 @@
-import type { Account, Payment } from "../types";
+import { useState } from "react";
+import type { Account, BankTransaction } from "../types";
+import { Icon } from "./Icon";
 
 type Props = {
-  clientName: string;
   accounts: Account[] | null;
-  payments: Payment[] | null;
+  transactions: BankTransaction[] | null;
   error: string | null;
-  onOpenAssistant: () => void;
+  onOpenAssistant: (prompt?: string) => void;
+  onOpenHistory: () => void;
 };
 
-// Sum money as integer cents so display totals never use binary floats.
-export function sumBalances(accounts: Account[]): string {
-  const cents = accounts.reduce((acc, a) => {
-    if (a.balance === null) return acc;
-    const [whole, frac = ""] = a.balance.split(".");
-    return acc + BigInt(whole) * 100n + BigInt((frac + "00").slice(0, 2));
-  }, 0n);
-  const sign = cents < 0n ? "-" : "";
-  const abs = cents < 0n ? -cents : cents;
-  return `${sign}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
+const groupDigits = new Intl.NumberFormat("ru-BY");
+const formatDate = new Intl.DateTimeFormat("ru-BY", { day: "numeric", month: "short", timeZone: "UTC" });
+
+export function formatMoney(value: string) {
+  const [whole, fraction = ""] = value.split(".");
+  const sign = whole.startsWith("-") ? "−" : "";
+  return `${sign}${groupDigits.format(BigInt(whole.replace("-", "")))},${fraction.padEnd(2, "0")}`;
 }
 
-export function Home({ clientName, accounts, payments, error, onOpenAssistant }: Props) {
-  const total = accounts ? sumBalances(accounts) : null;
+export function sumBalances(accounts: Account[]) {
+  const cents = accounts.reduce((total, account) => {
+    if (account.balance === null) return total;
+    const [whole, fraction = ""] = account.balance.split(".");
+    const amount = BigInt(whole.replace("-", "")) * 100n + BigInt(fraction.padEnd(2, "0"));
+    return whole.startsWith("-") ? total - amount : total + amount;
+  }, 0n);
+  const positive = cents < 0n ? -cents : cents;
+  return `${cents < 0n ? "-" : ""}${positive / 100n}.${String(positive % 100n).padStart(2, "0")}`;
+}
+
+export function TransactionList({ transactions }: { transactions: BankTransaction[] | null }) {
+  if (!transactions) return <div className="skeleton" role="status" aria-label="Загружаем операции" />;
+  if (!transactions.length) return <p className="empty-state">В истории пока нет операций.</p>;
+  return (
+    <ul className="ledger">
+      {transactions.map((entry) => (
+        <li className="ledger-entry" key={entry.id}>
+          <span className={`ledger-icon ${entry.direction === "IN" ? "incoming" : ""}`}>
+            <Icon name={entry.direction === "IN" ? "downLeft" : "upRight"} />
+          </span>
+          <div className="ledger-detail">
+            <strong>{entry.counterparty}</strong>
+            <span>{formatDate.format(new Date(entry.date))} · {entry.purpose || entry.status}</span>
+          </div>
+          <strong className={`amount ${entry.direction === "IN" ? "incoming" : ""}`}>
+            {entry.direction === "IN" ? "+" : "−"}{formatMoney(entry.amount)} <small>{entry.currency}</small>
+          </strong>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Home({ accounts, transactions, error, onOpenAssistant, onOpenHistory }: Props) {
+  const [hidden, setHidden] = useState(false);
+  const known = accounts?.filter((account) => account.balance !== null) ?? [];
+  const total = known.length ? formatMoney(sumBalances(known)) : "—";
+  const currency = accounts?.[0]?.currency ?? "BYN";
+
   return (
     <div className="home">
-      <div className="card hero">
-        <div className="muted">{clientName}</div>
-        <div className="total">{total ?? "—"} <span>BYN</span></div>
-        <div className="muted small">Сумма остатков по счетам. Это текущий остаток, не история операций.</div>
-        <button type="button" className="btn btn-primary wide" onClick={onOpenAssistant}>
-          Открыть AI-помощника
+      <h1 className="page-title">Главная</h1>
+      {error && <p className="check check-error" role="alert">{error}</p>}
+      <section className="balance-panel" aria-label="Остатки по счетам">
+        <div className="balance-heading">
+          <span><Icon name="wallet" /> Доступно на счетах</span>
+          <button type="button" className="balance-toggle" onClick={() => setHidden(!hidden)}
+            aria-label={hidden ? "Показать остатки" : "Скрыть остатки"}>
+            <Icon name={hidden ? "eyeOff" : "eye"} />
+          </button>
+        </div>
+        <div className="balance-value">{hidden ? "••••••" : total} <span>{currency}</span></div>
+        {accounts && (
+          <div className="balance-meta">
+            {known.length < accounts.length ? "Показаны только известные остатки" : `Счетов в профиле · ${accounts.length}`}
+          </div>
+        )}
+      </section>
+
+      <div className="quick-actions">
+        <button type="button" onClick={() => onOpenAssistant("Подготовь платёж")}>
+          <span><Icon name="transfer" /></span> Новый платёж
+        </button>
+        <button type="button" onClick={() => onOpenAssistant()}>
+          <span><Icon name="sparkle" /></span> ИИ-помощник
         </button>
       </div>
 
-      {error && <p className="check check-error">✕ {error}</p>}
+      {!!accounts?.length && (
+        <section className="account-section">
+          <h2 className="section-title">Счета</h2>
+          <div className="account-grid">
+            {accounts.map((account) => (
+              <div className="account-tile" key={account.iban}>
+                <Icon name="building" />
+                <span title={account.iban}>Счёт • {account.iban.slice(-4)}</span>
+                <strong>{hidden ? "••••" : account.balance === null ? "Нет данных" : `${formatMoney(account.balance)} ${account.currency}`}</strong>
+                {account.note && <small className="check-warn">{account.note}</small>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
-      <h2 className="section-title">Счета</h2>
-      {accounts === null && !error && <div className="skeleton" />}
-      {accounts?.length === 0 && <p className="muted">У клиента нет счетов.</p>}
-      {accounts?.map((a) => (
-        <div key={a.iban} className="card row">
-          <div>
-            <div className="mono small">{a.iban}</div>
-            {a.note && <div className="check check-warn small">! {a.note}</div>}
-          </div>
-          <div className="amount">
-            {a.balance === null ? "Нет данных" : `${a.balance} BYN`}
-          </div>
+      <section className="ledger-panel" aria-label="Последние операции">
+        <div className="section-head">
+          <h2 className="section-title">Последние операции</h2>
+          <button type="button" onClick={onOpenHistory}>Все <Icon name="chevron" /></button>
         </div>
-      ))}
-
-      <h2 className="section-title">Последние платежи</h2>
-      {payments?.length === 0 && <p className="muted">Платежей пока нет.</p>}
-      {payments?.slice(0, 5).map((p) => (
-        <div key={p.id} className="card row">
-          <div>
-            <div>{p.recipient_name}</div>
-            <div className="muted small">{p.status_label}</div>
-          </div>
-          <div className="amount">−{p.amount} {p.currency}</div>
-        </div>
-      ))}
+        <TransactionList transactions={transactions?.slice(0, 4) ?? null} />
+      </section>
     </div>
   );
 }

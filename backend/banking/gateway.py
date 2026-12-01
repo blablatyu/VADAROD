@@ -64,6 +64,7 @@ def execute_transfer(payment):
             date=payment.created_at.date(),
             counterparty_name=payment.recipient_name,
             amount=payment.amount,
+            purpose=payment.purpose,
             payment_id=payment.id,
         )
     return {"bank_reference": f"SIM-{uuid.uuid4().hex[:12].upper()}", "status": "Исполнен"}

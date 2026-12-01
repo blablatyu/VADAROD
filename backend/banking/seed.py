@@ -45,6 +45,7 @@ def load_seed(path=None):
                 counterparty_name=row["counterparty"],
                 amount=Decimal(row["amount"]),
                 doc_no=row["doc_no"],
+                purpose=row.get("purpose", ""),
             )
 
     return seed

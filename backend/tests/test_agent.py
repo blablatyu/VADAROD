@@ -1,10 +1,15 @@
-from django.test import SimpleTestCase, TestCase
+import io
+import json
+from unittest.mock import patch
 
-from agent import orchestrator, parser
+from django.test import SimpleTestCase, TestCase, override_settings
+
+from agent import llm, orchestrator, parser
 from agent.models import ChatSession
 from banking.models import Account, BankTransaction
 from banking.seed import load_seed
-from payments.models import PaymentStatus
+from payments.models import Payment, PaymentStatus
+from common.http import ApiError
 
 CLIENT_20 = 20
 ALFA_ACCOUNT = "BY02BPSB30121962750139330010"
@@ -105,13 +110,13 @@ class AgentFlowTests(TestCase):
         self.assertIsNone(reply["draft"])
 
     def test_search_falls_back_to_single_informative_word(self):
-        reply = self._say("оплати альфа банк 100")
+        reply = self._say("оплати альфа банк 100 за аренду")
         self.assertIsNotNone(reply["draft"], reply["reply"])
         self.assertEqual(reply["draft"]["recipient_name"], "ООО Альфа")
 
     def test_previous_counterparty_is_reused_for_pronoun(self):
         self._say("реквизиты альфа")
-        reply = self._say("переведи ему 100")
+        reply = self._say("переведи ему 100 за аренду")
         self.assertIsNotNone(reply["draft"], reply["reply"])
         self.assertEqual(reply["draft"]["recipient_name"], "ООО Альфа")
 
@@ -119,3 +124,76 @@ class AgentFlowTests(TestCase):
         reply = self._say("почему платёж не прошёл")
         self.assertTrue(reply["clarification"])
         self.assertIn("pay_", reply["reply"])
+
+    def test_follow_up_supplies_amount_and_purpose(self):
+        self.assertTrue(self._say("переведи ООО Альфа")["clarification"])
+        self.assertIn("назначение", self._say("123,45 BYN")["reply"])
+        draft = self._say("за аренду")["draft"]
+        self.assertEqual(draft["amount"], "123.45")
+        self.assertEqual(draft["purpose"], "аренду")
+
+    def test_repeat_uses_history_and_waits_for_explicit_action(self):
+        before = self._balance()
+        answer = self._say("Повтори последний платёж ООО Альфа")
+        self.assertIn("840.50", answer["reply"])
+        self.assertTrue(answer["clarification"])
+        draft = self._say("за аренду")["draft"]
+        self.assertEqual(draft["amount"], "840.50")
+        self.assertEqual(draft["recipient_name"], "ООО Альфа")
+        self.assertIsNone(self._say("да")["draft"])
+        self.assertEqual(Payment.objects.get(pk=draft["id"]).status, PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(self._balance(), before)
+
+    def test_transaction_search_reports_missing_purpose(self):
+        result = self._say("Найди последнюю операцию с ООО Альфа")
+        self.assertIn("2026-11-12", result["reply"])
+        self.assertIn("840.50", result["reply"])
+        self.assertIn("отсутствует в данных", result["reply"])
+        self.assertNotIn("1250.00", result["reply"])
+
+    def test_forecast_explains_facts_and_assumptions(self):
+        reply = self._say("Оцени остаток через 14 дней")
+        self.assertIn("18391.30", reply["reply"])
+        self.assertIn("Допущение", reply["reply"])
+        self.assertIn("истори", self._say("Почему ты так решил?")["reply"])
+
+    def test_service_error_offers_a_retry(self):
+        with patch("agent.tools.banking.list_transactions", side_effect=ApiError("BANK_ERROR", "Банк недоступен.", 500)):
+            reply = self._say("Покажи операции")
+        self.assertEqual(reply["steps"][-1]["http_status"], 500)
+        self.assertIn("Попробуйте ещё раз", reply["reply"])
+
+    def test_invalid_amount_cannot_generate_a_draft(self):
+        for value in ("-10", "0", "0.001", "10000000000000000000000000000"):
+            with self.subTest(value=value):
+                reply = self._say(f"Подготовь платёж ООО Альфа на {value} BYN за аренду")
+                self.assertIsNone(reply["draft"])
+                self.assertIn("сумм", reply["reply"].lower())
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_model_plan_runs_real_services_through_chat_api(self):
+        model_plan = dict.fromkeys(llm.SCHEMA["required"])
+        model_plan.update(intent="PREPARE_PAYMENT", counterparty_query="Альфа",
+                          amount="25", purpose="канцтовары", uses_previous_counterparty=False)
+        response = {"message": {"content": json.dumps(model_plan)}}
+        with patch("agent.llm.build_opener") as opener:
+            opener.return_value.open.return_value = io.BytesIO(json.dumps(response).encode())
+            reply = self.client.post("/api/v1/chat", {
+                "client_id": CLIENT_20, "message": "Альфе двадцать пять на канцтовары",
+            }, content_type="application/json").json()["reply"]
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:11434/api/chat")
+        self.assertIn("format", json.loads(request.data))
+        self.assertEqual(reply["mode"], "local-llm")
+        self.assertEqual(reply["draft"]["amount"], "25.00")
+        self.assertEqual(reply["draft"]["status"], PaymentStatus.AWAITING_CONFIRMATION)
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_model_cannot_add_a_tool_and_falls_back(self):
+        response = {"message": {"content": json.dumps({"intent": "confirm_payment"})}}
+        with patch("agent.llm.build_opener") as opener:
+            opener.return_value.open.return_value = io.BytesIO(json.dumps(response).encode())
+            reply = self._say("Сколько денег на счетах?")
+        self.assertEqual(reply["mode"], "llm-fallback")
+        self.assertEqual(reply["steps"][0]["tool"], "get_accounts")
+        self.assertFalse(Payment.objects.exists())

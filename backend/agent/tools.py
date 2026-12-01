@@ -6,16 +6,19 @@
 
 import re
 import uuid
+import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
 
 from django.conf import settings
+from django.db import DatabaseError
 
 from banking import services as banking
 from common.http import ApiError
 from payments import services as payments
 
 IBAN_RE = re.compile(r"^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$")
+logger = logging.getLogger(__name__)
 
 
 def _int(v, name):
@@ -67,10 +70,11 @@ def _get_transactions(args, ctx):
     if args.get("days"):
         end = date.fromisoformat(settings.DEMO_TODAY)
         date_to = end.isoformat()
-        date_from = (end - timedelta(days=args["days"])).isoformat()
+        date_from = (end - timedelta(days=args["days"] - 1)).isoformat()
     return {
         "transactions": banking.list_transactions(
-            args["client_id"], date_from=date_from, date_to=date_to, limit=args.get("limit", 50)
+            args["client_id"], date_from=date_from, date_to=date_to, limit=args.get("limit", 50),
+            query=args.get("query"), direction=args.get("direction"),
         ),
         "date_from": date_from,
         "date_to": date_to,
@@ -122,7 +126,9 @@ SPECS = {
     ),
     "get_transactions": (
         _get_transactions, True, "Получить исполненные операции",
-        {"client_id": ("int", True), "days": ("int", False), "date_from": ("str", False), "date_to": ("str", False), "limit": ("int", False)},
+        {"client_id": ("int", True), "days": ("int", False), "date_from": ("str", False),
+         "date_to": ("str", False), "limit": ("int", False), "query": ("str", False),
+         "direction": ("str", False)},
     ),
     "get_counterparties": (
         _get_counterparties, True, "Найти контрагента в справочнике",
@@ -172,6 +178,8 @@ def _validate_args(name, raw):
         raise ApiError("INVALID_ARGUMENT", "Параметр «days» вне диапазона 1–365.", 400)
     if "limit" in clean and not 1 <= clean["limit"] <= 200:
         raise ApiError("INVALID_ARGUMENT", "Параметр «limit» вне диапазона 1–200.", 400)
+    if "direction" in clean and clean["direction"] not in {"IN", "OUT"}:
+        raise ApiError("INVALID_ARGUMENT", "Укажите входящие или исходящие операции.", 400)
     return clean
 
 
@@ -186,6 +194,10 @@ def run_tool(name, raw_args, title=None):
         return _step(name, args, request_id, 200, "ok", result, None, title)
     except ApiError as exc:
         return _step(name, raw_args, request_id, exc.status, "error", None, exc.message, title, exc.code)
+    except DatabaseError:
+        logger.exception("Banking service failure for %s (%s)", name, request_id)
+        return _step(name, raw_args, request_id, 503, "error", None,
+                     "Сервис демо-банка недоступен. Повторите запрос позже.", title, "BANK_UNAVAILABLE")
 
 
 def _step(name, args, request_id, http_status, status, result, error, title, error_code=None):

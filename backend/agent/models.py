@@ -18,4 +18,6 @@ class ChatSession(models.Model):
     last_payment_id = models.CharField(max_length=40, blank=True, default="")
     last_error_code = models.CharField(max_length=60, blank=True, default="")
     last_error_message = models.CharField(max_length=300, blank=True, default="")
+    pending = models.JSONField(default=dict, blank=True)
+    last_explanation = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)

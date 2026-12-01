@@ -57,9 +57,9 @@ describe("DraftCard", () => {
 describe("sumBalances", () => {
   it("adds decimal balances exactly", () => {
     const accounts = [
-      { iban: "A", client_id: 1, balance: "0.10", note: "", simulated: true },
-      { iban: "B", client_id: 1, balance: "0.20", note: "", simulated: true },
-      { iban: "C", client_id: 1, balance: null, note: "", simulated: true },
+      { iban: "A", client_id: 1, balance: "0.10", currency: "BYN", note: "", simulated: true },
+      { iban: "B", client_id: 1, balance: "0.20", currency: "BYN", note: "", simulated: true },
+      { iban: "C", client_id: 1, balance: null, currency: "BYN", note: "", simulated: true },
     ];
     expect(sumBalances(accounts)).toBe("0.30");
   });

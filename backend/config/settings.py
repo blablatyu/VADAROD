@@ -58,3 +58,5 @@ MOCK_BANK_MODE = os.environ.get("MOCK_BANK_MODE", "ok")
 DEMO_SEED_PATH = BASE_DIR / "data" / "demo_seed.json"
 DEMO_TODAY = os.environ.get("DEMO_TODAY", "2026-11-24")
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "none")
+LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:1.5b")
+LLM_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "30"))

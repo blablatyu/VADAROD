@@ -1,5 +1,6 @@
 
 from common.http import ApiError, money
+from django.conf import settings
 
 from .models import Account, BankTransaction, Client, Counterparty
 
@@ -20,6 +21,7 @@ def account_dict(acc):
         "iban": acc.iban,
         "client_id": acc.client_id,
         "balance": money(acc.balance),
+        "currency": settings.DEMO_CURRENCY,
         "note": acc.note,
         "simulated": True,
     }
@@ -44,22 +46,28 @@ def get_balance(client_id, iban):
     }
 
 
-def list_transactions(client_id, date_from=None, date_to=None, limit=50):
+def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=None, direction=None):
     get_client(client_id)
     qs = BankTransaction.objects.filter(client_id=client_id)
     if date_from:
         qs = qs.filter(date__gte=date_from)
     if date_to:
         qs = qs.filter(date__lte=date_to)
+    if query:
+        qs = qs.filter(counterparty_name__icontains=query)
+    if direction:
+        qs = qs.filter(direction=direction)
     return [
         {
             "id": t.id,
             "date": t.date.isoformat(),
             "counterparty": t.counterparty_name,
             "amount": money(t.amount),
+            "currency": settings.DEMO_CURRENCY,
             "direction": t.direction,
             "status": t.status,
             "doc_no": t.doc_no,
+            "purpose": t.purpose,
             "payment_id": t.payment_id,
         }
         for t in qs[:limit]

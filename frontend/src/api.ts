@@ -1,5 +1,6 @@
 import type {
   Account,
+  BankTransaction,
   ChatResponse,
   Client,
   Payment,
@@ -32,6 +33,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  transactions: (clientId: number) =>
+    request<{ transactions: BankTransaction[] }>(`/v1/transactions?client_id=${clientId}`),
   clients: () => request<{ clients: Client[] }>("/v1/clients"),
   accounts: (clientId: number) =>
     request<{ accounts: Account[] }>(`/v1/accounts?client_id=${clientId}`),
