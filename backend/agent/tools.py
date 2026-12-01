@@ -69,6 +69,9 @@ def _get_transactions(args, ctx):
     date_to = args.get("date_to")
     if args.get("days"):
         end = date.fromisoformat(settings.DEMO_TODAY)
+        newest_payment = banking.latest_payment_date(args["client_id"])
+        if newest_payment:
+            end = max(end, newest_payment)
         date_to = end.isoformat()
         date_from = (end - timedelta(days=args["days"] - 1)).isoformat()
     return {

@@ -63,7 +63,16 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def plan(text, pending, last_counterparty_id):
-    model = settings.LLM_MODEL
+    content = _chat(settings.LLM_MODEL, INSTRUCTIONS, json.dumps({
+        "message": text, "pending": pending, "last_counterparty_id": last_counterparty_id,
+    }, ensure_ascii=False), schema=SCHEMA)
+    try:
+        return _validate(json.loads(content))
+    except ValueError as exc:
+        raise ModelUnavailable from exc
+
+
+def _chat(model, instructions, text, schema=None, image=None, temperature=0):
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,100}", model) or "cloud" in model.lower():
         raise ModelUnavailable
 
@@ -73,15 +82,11 @@ def plan(text, pending, last_counterparty_id):
         data=json.dumps({
             "model": model,
             "stream": False,
-            "format": SCHEMA,
-            "options": {"temperature": 0, "num_predict": 320},
+            **({"format": schema} if schema else {}),
+            "options": {"temperature": temperature, "num_predict": 320},
             "messages": [
-                {"role": "system", "content": INSTRUCTIONS},
-                {"role": "user", "content": json.dumps({
-                    "message": text,
-                    "pending": pending,
-                    "last_counterparty_id": last_counterparty_id,
-                }, ensure_ascii=False)},
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": text, **({"images": [image]} if image else {})},
             ],
         }).encode("utf-8"),
     )
@@ -91,10 +96,22 @@ def plan(text, pending, last_counterparty_id):
             data = json.loads(response.read(65536))
         if data.get("remote_host") or data.get("remote_model"):
             raise ModelUnavailable
-        result = json.loads(data["message"]["content"])
-        return _validate(result)
+        content = data["message"]["content"]
+        if not isinstance(content, str) or not content.strip():
+            raise ModelUnavailable
+        return content.strip()
     except (OSError, URLError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ModelUnavailable from exc
+
+
+def converse(text):
+    return _chat(
+        settings.LLM_MODEL,
+        "Вы русскоязычный помощник демо-банка. Ответьте естественно в 1–3 коротких предложениях. "
+        "При двусмысленности задайте один конкретный вопрос. Для банковского вопроса уточняйте, "
+        "а не выдумывайте сведения о счетах или платежах. Не утверждайте, что выполнили операции.",
+        text, temperature=0.65,
+    )[:800]
 
 
 def _validate(result):

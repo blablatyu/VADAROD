@@ -86,6 +86,18 @@
     {"client_id": 32, "doc_no": "20095218", "date": "2026-11-16", "counterparty": "ООО Фобос", "amount": "24600.00"},
     {"client_id": 32, "doc_no": "20095219", "date": "2026-11-19", "counterparty": "ООО Фобос", "amount": "11850.40"},
     {"client_id": 32, "doc_no": "20095220", "date": "2026-11-20", "counterparty": "ООО Деймос", "amount": "19400.00"},
-    {"client_id": 32, "doc_no": "20095221", "date": "2026-11-23", "counterparty": "ООО Деймос", "amount": "7620.85"}
+    {"client_id": 32, "doc_no": "20095221", "date": "2026-11-23", "counterparty": "ООО Деймос", "amount": "7620.85"},
+    {"client_id": 20, "doc_no": "DEMO-HISTORY-20", "date": "2026-11-24", "counterparty": "ООО Городской маркет", "amount": "5620.00", "direction": "IN", "purpose": "Оплата поставки"},
+    {"client_id": 21, "doc_no": "DEMO-HISTORY-21", "date": "2026-11-24", "counterparty": "ООО Акцент", "amount": "1430.75", "direction": "IN", "purpose": "Печать рекламных материалов"},
+    {"client_id": 22, "doc_no": "DEMO-HISTORY-22", "date": "2026-11-24", "counterparty": "ООО Линия", "amount": "980.10", "direction": "IN", "purpose": "Оплата ремонта"},
+    {"client_id": 23, "doc_no": "DEMO-HISTORY-23A", "date": "2026-11-22", "counterparty": "ООО Бета", "amount": "240.50", "purpose": "Доставка оборудования"},
+    {"client_id": 23, "doc_no": "DEMO-HISTORY-23B", "date": "2026-11-24", "counterparty": "ООО Север", "amount": "3710.00", "direction": "IN", "purpose": "Монтаж оборудования"},
+    {"client_id": 24, "doc_no": "DEMO-HISTORY-24", "date": "2026-11-23", "counterparty": "ООО Лён", "amount": "170.00", "purpose": "Обслуживание закрытого счёта"},
+    {"client_id": 30, "doc_no": "DEMO-HISTORY-30", "date": "2026-11-24", "counterparty": "ООО ПромТрейд", "amount": "42830.00", "direction": "IN", "purpose": "Оплата промышленной партии"},
+    {"client_id": 31, "doc_no": "DEMO-HISTORY-31", "date": "2026-11-24", "counterparty": "ООО Старт", "amount": "21860.00", "direction": "IN", "purpose": "Оплата комплектующих"},
+    {"client_id": 32, "doc_no": "DEMO-HISTORY-32", "date": "2026-11-24", "counterparty": "ООО Маяк", "amount": "780.25", "direction": "IN", "purpose": "Возврат переплаты"},
+    {"client_id": 33, "doc_no": "DEMO-HISTORY-33A", "date": "2026-11-21", "counterparty": "ООО Каппа", "amount": "610.00", "purpose": "Проверка оборудования"},
+    {"client_id": 33, "doc_no": "DEMO-HISTORY-33B", "date": "2026-11-24", "counterparty": "ООО Рубеж", "amount": "4980.50", "direction": "IN", "purpose": "Обслуживание систем пожаротушения"},
+    {"client_id": 34, "doc_no": "DEMO-HISTORY-34", "date": "2026-11-20", "counterparty": "ООО Сплав", "amount": "9300.00", "direction": "IN", "purpose": "Оплата по закрытому счёту"}
   ]
 }

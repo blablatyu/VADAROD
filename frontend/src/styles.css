@@ -271,3 +271,37 @@ svg { width: 1.25rem; height: 1.25rem; display: block; flex-shrink: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.device { position: relative; }
+.phone-chrome { display: none; }
+.voice-mode .chat-scroll { background: radial-gradient(ellipse at 50% 100%, var(--accent-soft), transparent 70%); }
+.voice-panel { display: grid; justify-items: center; gap: 7px; padding: 8px; color: var(--muted); font-size: .79rem; }
+.voice-orb { display: grid; place-items: center; width: 58px; height: 58px; border-radius: 50%; border: 0; background: var(--accent); color: var(--accent-ink); }
+.voice-orb.is-listening { box-shadow: 0 0 0 7px var(--accent-soft); }
+.voice-panel label { display: flex; align-items: center; gap: 5px; }
+.switch-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  width: 100%; min-height: 44px; padding: 8px; border: 0; border-radius: 12px;
+  background: var(--raised); font-weight: 650; font-size: .85rem;
+}
+.switch-row span { position: relative; width: 40px; height: 23px; border-radius: 20px; background: var(--muted); }
+.switch-row span::after {
+  content: ""; position: absolute; inset: 3px auto auto 3px; width: 17px; height: 17px;
+  background: #fff; border-radius: 50%; transition: transform .18s ease;
+}
+.switch-row[aria-checked="true"] span { background: #317b47; }
+.switch-row[aria-checked="true"] span::after { transform: translateX(17px); }
+@media (min-width: 720px) {
+  .app {
+    border: 5px solid #111416; border-radius: 53px;
+    box-shadow: 0 0 0 1px #999c9d, 0 0 0 4px #404346, 0 0 0 5px #727679, 0 25px 65px rgb(0 0 0 / 42%);
+  }
+  .device::before, .device::after {
+    content: ""; position: absolute; width: 4px; background: #858887; border-radius: 3px; top: 17%;
+  }
+  .device::before { left: -8px; height: 45px; box-shadow: 0 55px #858887; }
+  .device::after { right: -8px; height: 64px; top: 23%; }
+  .phone-chrome { display: grid; place-items: center; height: 31px; flex-shrink: 0; }
+  .phone-chrome span { width: 102px; height: 24px; border-radius: 20px; background: #050608; }
+  .phone-chrome i { position: absolute; z-index: 3; bottom: 4px; width: 105px; height: 3px; border-radius: 3px; background: var(--muted); }
+}

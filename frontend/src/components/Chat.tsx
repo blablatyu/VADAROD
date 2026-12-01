@@ -27,6 +27,10 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const voiceOpen = useRef(false);
+  const receiptInput = useRef<HTMLInputElement>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const nextId = useRef(1);
   const sending = useRef(false);
@@ -39,7 +43,11 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
     if (prompt) setInput(prompt.text);
   }, [prompt]);
 
-  useEffect(() => () => { recRef.current?.abort(); }, []);
+  useEffect(() => () => {
+    voiceOpen.current = false;
+    recRef.current?.abort();
+    window.speechSynthesis?.cancel();
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -47,7 +55,7 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion ? "instant" : "smooth" });
   }, [messages.length, pending]);
 
-  async function send(text: string) {
+  async function send(text: string, receipt?: File) {
     const message = text.trim();
     if (!message || sending.current) return;
     sending.current = true;
@@ -56,9 +64,21 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
     setInput("");
     setPending(true);
     try {
-      const res = await api.chat(clientId, message, sessionId);
+      if (receipt && receipt.size > 2 * 1024 * 1024) throw new ApiError("INVALID_RECEIPT", "Выберите файл чека до 2 МБ.");
+      const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId);
       setSessionId(res.session.session_id);
       setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: res.reply }]);
+      if (voiceOpen.current && speakReplies && window.speechSynthesis) {
+        const voice = window.speechSynthesis.getVoices().find(v => v.localService && v.lang.startsWith("ru"));
+        if (voice) {
+          const speech = new SpeechSynthesisUtterance(res.reply.reply);
+          speech.voice = voice;
+          speech.lang = voice.lang;
+          window.speechSynthesis.speak(speech);
+        } else {
+          setVoiceError("В браузере нет локального русского голоса. Ответ доступен в чате.");
+        }
+      }
       if (res.reply.draft) onPaymentChanged();
     } catch (err) {
       const text = err instanceof ApiError ? err.message : "Не удалось получить ответ сервера.";
@@ -92,18 +112,30 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
     }
     setVoiceError(null);
     setListening(true);
-    recRef.current = startVoiceInput(
+    try { recRef.current = startVoiceInput(
       (text) => {
         setListening(false);
-        void send(text);
+        if (voiceOpen.current) setInput(text);
       },
       (msg) => {
         setListening(false);
         setVoiceError(msg);
       },
       () => setListening(false),
-    );
+    ); } catch {
+      recRef.current = null;
+      setVoiceError("Микрофон не запустился. Проверьте разрешение браузера.");
+    }
     if (!recRef.current) setListening(false);
+  }
+
+  function closeVoice() {
+    voiceOpen.current = false;
+    setVoiceMode(false);
+    setVoiceError(null);
+    setListening(false);
+    recRef.current?.abort();
+    window.speechSynthesis?.cancel();
   }
 
   function updateDraft(payment: Payment) {
@@ -118,12 +150,26 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
   }
 
   return (
-    <div className="chat">
+    <div className={`chat ${voiceMode ? "voice-mode" : ""}`}>
       <div className="section-head chat-heading">
-        <h1 className="page-title">ИИ-помощник</h1>
+        <h1 className="page-title">{voiceMode ? "Голосовой диалог" : "ИИ-помощник"}</h1>
+        {voiceMode && <button className="icon-btn" type="button" onClick={closeVoice} aria-label="Закрыть голосовой режим"><Icon name="close" /></button>}
         {lastReply?.role === "assistant" && lastReply.reply.mode === "local-llm" &&
           <span className="badge-sim">Локальная модель</span>}
       </div>
+      {voiceMode && (
+        <section className="voice-panel" aria-label="Управление голосом">
+          <button type="button" className={`voice-orb ${listening ? "is-listening" : ""}`} onClick={toggleVoice}
+            disabled={pending || !voiceSupported} aria-label={listening ? "Остановить запись" : "Начать запись"}>
+            <Icon name="microphone" />
+          </button>
+          <span role="status">{listening ? "Слушаю…" : voiceSupported ? "Нажмите, чтобы говорить" : "Распознавание голоса недоступно"}</span>
+          <label><input type="checkbox" checked={speakReplies} onChange={(e) => {
+            setSpeakReplies(e.target.checked);
+            if (!e.target.checked) window.speechSynthesis?.cancel();
+          }} /> Озвучивать ответы</label>
+        </section>
+      )}
       <div className="chat-scroll" ref={scrollRef} role="log" aria-label="Диалог с помощником">
         {!messages.length && (
           <div className="chat-welcome">
@@ -172,16 +218,23 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
           void send(input);
         }}
       >
-        <button
+        {!voiceMode && <button
           type="button"
           className={`icon-btn ${listening ? "is-listening" : ""}`}
-          onClick={toggleVoice}
-          disabled={!voiceSupported && !listening}
-          aria-label={listening ? "Остановить запись" : "Голосовой ввод"}
+          onClick={() => { voiceOpen.current = true; setVoiceMode(true); toggleVoice(); }}
+          disabled={pending}
+          aria-label="Голосовой режим"
           title={voiceSupported ? "Голосовой ввод" : "Голос недоступен в этом браузере"}
         >
           <Icon name="microphone" />
-        </button>
+        </button>}
+        {!voiceMode && <button className="icon-btn" type="button" disabled={pending} aria-label="Прикрепить чек"
+          onClick={() => receiptInput.current?.click()}><Icon name="attachment" /></button>}
+        <input hidden ref={receiptInput} type="file" accept=".txt,.png,.jpg,.jpeg" onChange={event => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void send(`Чек: ${file.name}`, file);
+        }} />
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
