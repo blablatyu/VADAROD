@@ -58,6 +58,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ client_id: clientId, message, session_id: sessionId }),
     }),
+  clearChat: (clientId: number, sessionId: string) =>
+    request<{ cleared: boolean }>(`/v1/sessions/${encodeURIComponent(sessionId)}?client_id=${clientId}`, {
+      method: "DELETE",
+    }),
   receipt: (clientId: number, file: File, sessionId?: string) => {
     const body = new FormData();
     body.set("receipt", file);
