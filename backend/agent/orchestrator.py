@@ -567,7 +567,11 @@ _BANKING_TERMS = re.compile(
 
 def _process_message(session: ChatSession, text: str):
     normalized = parser._norm(text).strip(" .!?")
-    if re.match(r"^(?:(?:подскажи(?:те)?|скажи(?:те)?|объясни(?:те)?)[, ]+)?(?:как|где|каким образом)\b", normalized) and re.search(
+    translation = re.search(
+        r"\bперев(?:ести|еди(?:те)?|од)\b.*(?:\b(?:слово|фраз[ау]|текст|предложение|язык[ае]?)\b|\bна (?:английский|русский|белорусский)\b)",
+        normalized,
+    )
+    if not translation and re.match(r"^(?:(?:подскажи(?:те)?|скажи(?:те)?|объясни(?:те)?)[, ]+)?(?:как|где|каким образом)\b", normalized) and re.search(
         r"перевест|перевод|перечисл|отправить деньги|платеж", normalized
     ):
         return _transfer_guide()
@@ -599,7 +603,8 @@ def _process_message(session: ChatSession, text: str):
     intent = rules
     recent = session.memory.get("turns", [])[-8:]
     general_question = re.match(r"^(?:почему|что такое|кто такой|расскажи|объясни|сколько будет)\s+\S", normalized)
-    if settings.LLM_PROVIDER == "llama.cpp" and (not pending or general_question) and not _BANKING_TERMS.search(normalized):
+    free_dialogue = translation or ((not pending or general_question) and not _BANKING_TERMS.search(normalized))
+    if settings.LLM_PROVIDER == "llama.cpp" and free_dialogue:
         explicit_bank_request = rules["intent"] in {"CONTACTS", "HELP", "BALANCE", "PAYMENT_STATUS", "FORECAST"} or re.fullmatch(
             r"(?:покажи|найди)(?: мне)? (?:операции|историю|прогноз)(?: за .+)?", normalized
         )
