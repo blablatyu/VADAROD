@@ -88,6 +88,7 @@ A task is done only when the requested behavior works end-to-end, relevant tests
 
 ## Git and verification workflow
 1. Answer briefly; read files selectively instead of dumping the repository.
-2. After changing code, always run the project linter, build, and tests.
-3. If a check fails, fix the root cause and rerun until everything passes.
-4. Only after green checks run `git status`, `git diff`, then make a meaningful `git commit` and `git push` to the current branch. Never use `--force`; never push to `main`/`master` without explicit confirmation.
+2. Before editing code, run `git fetch` and check `git status -sb` and recent commits: a teammate may have pushed new work. Rebase or merge onto the fresh remote before changing files; never overwrite someone else's commits.
+3. After changing code, always run the project linter, build, and tests.
+4. If a check fails, fix the root cause and rerun until everything passes.
+5. Only after green checks run `git status`, `git diff`, then make a meaningful `git commit` and `git push` to the current branch. Never use `--force`; never push to `main`/`master` without explicit confirmation.
