@@ -129,6 +129,22 @@ class SpeechStatusTests(SimpleTestCase):
 
 @override_settings(LLM_PROVIDER="none")
 class AgentFlowTests(TestCase):
+    def test_partial_name_and_scaled_amount(self):
+        self.assertIn("ООО Альфа", self._say("Найди ООО Альф")["reply"])
+        reply = self._say("250 тысяч рублей на ООО Альфа")
+        self.assertEqual(reply["error"], "LIMIT_EXCEEDED")
+        self.assertIn("250000", reply["reply"])
+
+    def test_create_missing_contact_and_resume_payment(self):
+        reply = self._say("Подготовь перевод 20 BYN на ООО Пример за бумагу")
+        self.assertIn("Добавить контакт", reply["reply"])
+        self._say("Добавить контакт ООО Пример; УНП 900000001; IBAN BY00TEST00000000000000000001")
+        from banking.services import search_counterparties
+        self.assertFalse(search_counterparties(20, "Пример"))
+        self.assertIn("сохранён", self._say("Сохранить контакт")["reply"])
+        self.assertFalse(search_counterparties(21, "Пример"))
+        self.assertEqual(self._say("Продолжить перевод")["draft"]["recipient_name"], "ООО Пример")
+
     def setUp(self):
         load_seed()
         self.session = ChatSession.objects.create(client_id=CLIENT_20)

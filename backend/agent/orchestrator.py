@@ -8,6 +8,7 @@ from random import choice
 from decimal import Decimal
 
 from django.conf import settings
+from banking.services import create_demo_contact
 
 from common.http import ApiError, money
 from payments.services import parse_amount
@@ -283,7 +284,7 @@ def handle_find(session, intent, steps):
     if not queried:
         return _reply("Кого искать? Назовите контрагента или его УНП.", steps, clarification=True)
     if not cps:
-        return _reply("Такого контрагента нет в справочнике. Реквизиты не подставляю, уточните название или УНП.", steps, clarification=True)
+        return _offer_contact(intent, steps)
     if len(cps) > 1:
         names = "\n".join(f"• {c['id']} {c['name']}" for c in cps)
         return _reply(f"Найдено несколько получателей, уточните:\n{names}", steps, clarification=True)
@@ -296,6 +297,14 @@ def handle_find(session, intent, steps):
         f"Банк: {cp['bank']}, BIC {cp['bic']}.{warn}"
     )
     return _reply(text, steps)
+
+
+def _offer_contact(intent, steps):
+    query = _transaction_query(intent)
+    result = _reply("Контакт не найден. Уточните имя или выберите «Добавить контакт». Понадобятся демо-УНП и IBAN.",
+                    steps, clarification=True)
+    result["suggestions"] = [f"Добавить контакт {query}" if query else "Добавить контакт"]
+    return result
 
 
 def handle_prepare(session, intent, steps, counterparty=None):
@@ -314,6 +323,10 @@ def handle_prepare(session, intent, steps, counterparty=None):
         intent.update(amount=None, currency=None, _awaiting="amount")
         return _reply(f"Демо-переводы доступны в {settings.DEMO_CURRENCY}. Введите сумму в этой валюте.", steps,
                       clarification=True, error="UNSUPPORTED_CURRENCY")
+    if parsed_amount > settings.PAYMENT_LIMIT:
+        intent.update(amount=None, _awaiting="amount")
+        return _reply(f"Сумма {money(parsed_amount)} {currency} превышает лимит {money(settings.PAYMENT_LIMIT)} {currency}. "
+                      "Введите меньшую сумму.", steps, clarification=True, error="LIMIT_EXCEEDED")
     cps, err, queried = ([counterparty], None, True) if counterparty else _find_cp(session, intent, steps)
     if err:
         return _reply(err, steps, error=err)
@@ -322,7 +335,7 @@ def handle_prepare(session, intent, steps, counterparty=None):
         return _reply("Кому перевести? Укажите имя, номер CP или демо-телефон. Список можно открыть запросом «Покажи контакты».", steps, clarification=True)
     if not cps:
         intent["_awaiting"] = "recipient"
-        return _reply("Кому перевести? Получатель не найден в справочнике. Реквизиты не подставляю.", steps, clarification=True)
+        return _offer_contact(intent, steps)
     if len(cps) > 1:
         intent["_awaiting"] = "recipient"
         names = "\n".join(f"• {c['id']} {c['name']}" for c in cps)
@@ -565,8 +578,58 @@ _BANKING_TERMS = re.compile(
 )
 
 
+def _contact_message(session, text, normalized):
+    proposal = session.memory.get("new_contact")
+    if normalized == "сохранить контакт" and proposal:
+        try:
+            contact = create_demo_contact(session.client_id, **proposal)
+        except ApiError as exc:
+            session.memory.pop("new_contact", None)
+            return _reply(exc.message, error=exc.code, clarification=True)
+        session.memory.pop("new_contact", None)
+        session.last_counterparty_id = contact.pk
+        session.save(update_fields=["last_counterparty_id"])
+        if session.pending.get("intent") == "PREPARE_PAYMENT":
+            session.pending.update(counterparty_id=contact.pk, counterparty_query=None, recipient_iban=None)
+            session.save(update_fields=["pending"])
+        result = _reply(f"Демо-контакт «{contact.name}» сохранён.")
+        if session.pending.get("intent") == "PREPARE_PAYMENT":
+            result["suggestions"] = ["Продолжить перевод"]
+        return result
+    if normalized == "отменить добавление контакта" and proposal:
+        session.memory.pop("new_contact", None)
+        return _reply("Добавление контакта отменено.")
+    if normalized == "продолжить перевод" and session.pending.get("intent") == "PREPARE_PAYMENT":
+        intent = session.pending.copy()
+        result = handle_prepare(session, intent, [])
+        _save_context(session, intent, result)
+        return result
+    command = re.match(r"^(?:добавь(?:те)?|добавить|создай(?:те)?|создать)\s+контакт\b\s*(.*)", text, re.I | re.S)
+    if not command:
+        return None
+    details = command[1].strip()
+    unp = re.search(r"\bУНП\s*[:=]?\s*(\d{9})\b", details, re.I)
+    iban = parser.IBAN_RE.search(details)
+    name = re.split(r"\b(?:УНП|IBAN)\b", details, maxsplit=1, flags=re.I)[0].strip(' ;,«»"')
+    if not unp or not iban or not 2 <= len(name) <= 120:
+        session.memory.pop("new_contact", None)
+        return _reply(
+            "Пришлите одним сообщением: «Добавить контакт " + (name or "ООО Пример") +
+            "; УНП 900000001; IBAN BY00TEST00000000000000000001». Используйте только демо-реквизиты.",
+            clarification=True,
+        )
+    fields = {"name": name, "unp": unp[1], "iban": iban[0].upper()}
+    session.memory["new_contact"] = fields
+    result = _reply(f"Добавить «{name}» в демо-справочник?\nУНП: {fields['unp']}\nIBAN: {fields['iban']}")
+    result["suggestions"] = ["Сохранить контакт", "Отменить добавление контакта"]
+    return result
+
+
 def _process_message(session: ChatSession, text: str):
     normalized = parser._norm(text).strip(" .!?")
+    contact_reply = _contact_message(session, text, normalized)
+    if contact_reply is not None:
+        return contact_reply
     translation = re.search(
         r"\bперев(?:ести|еди(?:те)?|од)\b.*(?:\b(?:слово|фраз[ау]|текст|предложение|язык[ае]?)\b|\bна (?:английский|русский|белорусский)\b)",
         normalized,
@@ -641,7 +704,9 @@ def _process_message(session: ChatSession, text: str):
         days = rules["days"]
         if days:
             intent = {**previous_period, "days": days}
-    if rules["intent"] in {"CONTACTS", "HELP"} or parser.PHONE_RE.search(text):
+    if rules["intent"] in {"CONTACTS", "HELP"} or parser.PHONE_RE.search(text) or (
+        rules["intent"] == "PREPARE_PAYMENT" and parser.SCALED_AMOUNT_RE.search(text)
+    ):
         intent = rules
     elif pending and rules["intent"] in {"UNKNOWN", "FIND_COUNTERPARTY"} and not re.search(
         r"найди|реквизит|покажи|кто", normalized

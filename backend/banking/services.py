@@ -1,7 +1,9 @@
 
 from common.http import ApiError, money
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from uuid import uuid4
 from decimal import Decimal
 import re
 
@@ -98,14 +100,39 @@ def _demo_phone(counterparty_id):
     return f"+3750000{suffix.zfill(5)}" if suffix.isascii() and suffix.isdigit() else ""
 
 
+def create_demo_contact(client_id, name, unp, iban):
+    from .models import CounterpartyAccount
+    if not 2 <= len(name) <= 120 or not re.fullmatch(r"[0-9]{9}", unp) or not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
+        raise ApiError("INVALID_CONTACT", "Укажите имя, УНП из девяти цифр и белорусский IBAN из 28 символов.")
+    client = get_client(client_id)
+    try:
+        with transaction.atomic():
+            contact = Counterparty.objects.create(id=f"CT-{uuid4().hex[:16]}", owner=client, name=name, unp=unp)
+            CounterpartyAccount.objects.create(counterparty=contact, iban=iban)
+            client.counterparties.add(contact)
+    except IntegrityError as exc:
+        raise ApiError("CONTACT_EXISTS", "Счёт уже есть в демо-справочнике. Найдите контакт по названию.", 409) from exc
+    return contact
+
+
+def _contact_name(value):
+    value = value.casefold().replace("ё", "е")
+    return re.sub(r"^(?:ооо|оао|зао|ип|руп|уп|одо)\s+", "", value).strip(' «»"')
+
+
 def search_counterparties(client_id, query=""):
     client = get_client(client_id)
     linked_ids = set(client.counterparties.values_list("id", flat=True))
-    qs = Counterparty.objects.prefetch_related("accounts")
+    qs = Counterparty.objects.filter(Q(owner__isnull=True) | Q(owner_id=client_id)).prefetch_related("accounts")
     if query:
         q = query.strip().lower()
-        qs = [c for c in qs if q in c.id.lower() or q in c.name.lower() or q == c.unp
-              or (c.id in linked_ids and q == _demo_phone(c.id))]
+        candidates = list(qs)
+        name = _contact_name(query)
+        exact = [c for c in candidates if q == c.id.lower() or (name and name == _contact_name(c.name))
+                 or q == c.unp or (c.id in linked_ids and q == _demo_phone(c.id))]
+        qs = exact or [c for c in candidates if name and name in _contact_name(c.name)]
+        if not qs and len(name) >= 5 and name[-1] in "еуы":
+            qs = [c for c in candidates if _contact_name(c.name) == name[:-1] + "а"]
     else:
         qs = list(qs)
     return [

@@ -8,6 +8,7 @@ import re
 from decimal import Decimal, InvalidOperation
 
 CP_ID_RE = re.compile(r"CP-\d{3}", re.IGNORECASE)
+SCALED_AMOUNT_RE = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(тысяч(?:а|и)?|тыс\.?|миллион(?:а|ов)?)(?!\w)", re.I)
 PAY_ID_RE = re.compile(r"pay_[0-9a-f]{16}", re.IGNORECASE)
 IBAN_RE = re.compile(r"\bBY\d{2}[A-Z0-9]{24}\b", re.IGNORECASE)
 PHONE_RE = re.compile(r"(?<!\d)(?:\+375|375|8[ -]?0)[ ()-]*\d{2}[ ()-]*\d{3}[ -]*\d{2}[ -]*\d{2}(?!\d)")
@@ -151,6 +152,11 @@ def _clean_fillers(text):
     return re.sub(r"[\s,]+пожалуйста\s*([.!?]?)$", r"\1", text, flags=re.IGNORECASE)
 
 
+def _scaled_number(match):
+    scale = 1000000 if match[2].lower().startswith("миллион") else 1000
+    return format(Decimal(match[1].replace(",", ".")) * scale, "f")
+
+
 def _amount(text):
     text = PHONE_RE.sub(" ", text)
     cleaned = IBAN_RE.sub(" ", PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", text)))
@@ -195,7 +201,8 @@ def _bare_name(text):
 
 
 def parse(text):
-    t = _spoken_numbers(_clean_fillers((text or "").strip()))
+    t = _clean_fillers((text or "").strip())
+    t = _spoken_numbers(SCALED_AMOUNT_RE.sub(_scaled_number, t))
     low = _norm(t)
     result = {
         "intent": "UNKNOWN",
@@ -291,6 +298,8 @@ def parse(text):
         low,
     ):
         result["intent"] = "TRANSACTIONS"
+    elif result["amount"] is not None and (name or cp or phone or re.search(r"\bна\s+[а-яa-z]", low)):
+        result["intent"] = "PREPARE_PAYMENT"
     elif re.search(r"найди|найти|реквизит|контрагент|получател|кто такой", low) or name or cp or phone:
         result["intent"] = "FIND_COUNTERPARTY"
     elif re.search(r"помощ|помоч|помог|поможет|умеешь|что можешь|кто ты|справк|help|команд", low):
