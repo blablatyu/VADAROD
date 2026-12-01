@@ -84,6 +84,28 @@ def status():
     }
 
 
+def _torch_path(path):
+    """PyTorch на Windows не открывает файл по пути с кириллицей.
+
+    `PackageImporter` использует узкий fopen, поэтому для таких путей берём
+    короткое 8.3-имя (например, ``C:\\Users\\4CFA~1\\...``). Если короткие имена
+    отключены, возвращаем исходный путь: ошибка загрузки будет обработана выше.
+    """
+    text = str(path)
+    if text.isascii():
+        return text
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(text, buffer, len(buffer))
+        if length and buffer.value.isascii():
+            return buffer.value
+    except (AttributeError, OSError):
+        pass
+    return text
+
+
 @lru_cache(maxsize=1)
 def _silero_model(path):
     import torch
@@ -93,7 +115,7 @@ def _silero_model(path):
         torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
     except (RuntimeError, ValueError):
         pass
-    model = torch.package.PackageImporter(path).load_pickle("tts_models", "model")
+    model = torch.package.PackageImporter(_torch_path(path)).load_pickle("tts_models", "model")
     model.to(torch.device("cpu"))
     if hasattr(model, "eval"):
         model.eval()
