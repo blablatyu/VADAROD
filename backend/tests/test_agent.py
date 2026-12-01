@@ -343,6 +343,13 @@ class AgentFlowTests(TestCase):
         self.assertEqual(reply["mode"], "local-llm")
         self.assertEqual(ChatSession.objects.get(pk=self.session.pk).pending, previous)
 
+    @override_settings(LLM_PROVIDER="llama.cpp")
+    def test_translation_question_does_not_trigger_transfer_guide(self):
+        with patch("agent.llm.converse", return_value="Money переводится как «деньги»."):
+            reply = self._say("Как перевести слово money?")
+        self.assertIn("деньги", reply["reply"])
+        self.assertIsNone(reply["draft"])
+
     @override_settings(LLM_PROVIDER="ollama")
     def test_model_plan_runs_real_services_through_chat_api(self):
         model_plan = dict.fromkeys(llm.SCHEMA["required"])
