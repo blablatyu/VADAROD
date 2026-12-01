@@ -316,14 +316,36 @@ svg { width: 1.25rem; height: 1.25rem; display: block; flex-shrink: 0; }
   align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 12px;
 }
 .voice-light {
-  position: absolute; z-index: -1; width: min(250px, 85%); aspect-ratio: 1; border-radius: 50%;
-  opacity: .25; filter: blur(26px);
-  background: conic-gradient(from 25deg, #6bb2dc, #d595ce, #65d8a4, #6bb2dc);
-  transition: opacity .3s ease;
+  position: absolute; z-index: -1; width: min(270px, 85%); aspect-ratio: 1; border-radius: 45%;
+  opacity: .46; pointer-events: none; filter: blur(30px) saturate(135%);
+  background: conic-gradient(from 22deg, #61b9e6, #a987e8 27%, #ef8dad 49%, #6addbd 74%, #61b9e6);
+  animation: voice-breathe 7s ease-in-out infinite alternate;
+  transition: opacity .35s ease, filter .35s ease;
 }
-.voice-light.is-active { opacity: .58; animation: voice-breathe 2.8s ease-in-out infinite alternate; }
-@keyframes voice-breathe { to { transform: scale(1.13) rotate(24deg); } }
-@media (prefers-reduced-motion: reduce) { .voice-light.is-active { animation: none; } }
+.voice-light::after {
+  content: ""; position: absolute; inset: 12%; border-radius: 46%;
+  background: radial-gradient(ellipse at 30% 20%, #8cfadc, transparent 70%);
+  animation: voice-shimmer 4.5s ease-in-out infinite alternate;
+}
+.voice-light.is-active { opacity: .68; filter: blur(27px) saturate(155%); }
+@keyframes voice-breathe {
+  0% { transform: translate(-9%, 4%) rotate(-20deg) scale(.83); }
+  52% { transform: translate(4%, -8%) rotate(47deg) scale(1.06, .94); }
+  100% { transform: translate(11%, 5%) rotate(125deg) scale(.94, 1.1); }
+}
+@keyframes voice-shimmer { to { transform: translate(19%, 12%) rotate(100deg) scale(1.25); opacity: .52; } }
+.voice-caption-announcement {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.voice-subtitle-reveal {
+  display: block; width: 100%; padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; line-height: inherit; text-align: inherit; cursor: pointer;
+}
+.voice-subtitle-word { animation: voice-word-in .24s ease-out both; }
+@keyframes voice-word-in { from { opacity: .16; filter: blur(2px); } to { opacity: 1; filter: blur(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .voice-light, .voice-light::after, .voice-subtitle-word { animation: none; }
+}
 .voice-subtitles {
   max-width: 100%; max-height: 100%; overflow: auto; padding: 8px; white-space: pre-wrap;
   overflow-wrap: anywhere; font-size: clamp(1.03rem, 3.2vw, 1.24rem); font-weight: 650;

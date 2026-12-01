@@ -45,6 +45,9 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
   const [speakReplies, setSpeakReplies] = useState(true);
   const [voiceStart, setVoiceStart] = useState(0);
   const [speaking, setSpeaking] = useState(false);
+  const [speechProgress, setSpeechProgress] = useState<number | null>(null);
+  const [speechPreparing, setSpeechPreparing] = useState(false);
+  const [revealedReply, setRevealedReply] = useState<number>();
   const playback = useRef<{ request: AbortController; audio?: HTMLAudioElement; url?: string } | null>(null);
   const voiceOpen = useRef(false);
   const receiptInput = useRef<HTMLInputElement>(null);
@@ -100,6 +103,8 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     active?.audio?.pause();
     if (active?.url) URL.revokeObjectURL(active.url);
     window.speechSynthesis?.cancel();
+    if (active) setSpeechProgress(1);
+    setSpeechPreparing(false);
     setSpeaking(false);
   }, []);
 
@@ -118,6 +123,8 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
   async function speak(text: string) {
     stopSpeech();
     setVoiceError(null);
+    setSpeechProgress(null);
+    setSpeechPreparing(true);
     setSpeaking(true);
     const current: NonNullable<typeof playback.current> = { request: new AbortController() };
     playback.current = current;
@@ -129,6 +136,17 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
         current.url = URL.createObjectURL(wav);
         current.audio = new Audio(current.url);
         current.audio.playbackRate = voiceRate;
+        const syncSubtitles = () => {
+          const audio = current.audio;
+          if (playback.current !== current || !audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+          setSpeechProgress(Math.min(1, audio.currentTime / audio.duration));
+        };
+        current.audio.onplaying = () => {
+          if (playback.current !== current) return;
+          syncSubtitles();
+          setSpeechPreparing(false);
+        };
+        current.audio.ontimeupdate = syncSubtitles;
         current.audio.onended = finish;
         current.audio.onerror = finish;
         await current.audio.play();
@@ -152,7 +170,12 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     utterance.voice = voice;
     utterance.lang = voice.lang;
     utterance.rate = voiceRate;
-    utterance.onstart = () => { if (voiceOpen.current) setSpeaking(true); };
+    utterance.onstart = () => { if (playback.current === current) setSpeechPreparing(false); };
+    utterance.onboundary = event => {
+      if (playback.current === current && event.name === "word") {
+        setSpeechProgress((event.charIndex + (event.charLength || 1)) / text.length);
+      }
+    };
     utterance.onend = finish;
     utterance.onerror = finish;
     engine.speak(utterance);
@@ -166,6 +189,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     setMessages((m) => [...m, { id: userId, role: "user", text: message }]);
     setInput("");
     setPending(true);
+    setSpeechProgress(null);
     try {
       if (receipt && receipt.size > 2 * 1024 * 1024) throw new ApiError("INVALID_RECEIPT", "Выберите файл чека до 2 МБ.");
       const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId);
@@ -266,7 +290,10 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
   }
 
   return (
-    <div className={`chat ${voiceMode ? "voice-mode" : ""}`}>
+    <div className={`chat ${voiceMode ? "voice-mode" : ""}`} onClick={event => {
+      if (voiceMode && subtitle && lastReply && event.target instanceof Element &&
+          !event.target.closest("button, input, label, dialog")) setRevealedReply(lastReply.id);
+    }}>
       <div className="section-head chat-heading">
         <h1 className="page-title">{voiceMode ? "Голосовой диалог" : "ИИ-помощник"}</h1>
         {voiceMode && <button className="icon-btn" type="button" onClick={closeVoice} aria-label="Закрыть голосовой режим"><Icon name="close" /></button>}
@@ -290,10 +317,16 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
         </div>
       </dialog>
       {voiceMode && <>
-        <div className="voice-caption" role="status" aria-live="polite">
+        <div className="voice-caption">
           <div className={`voice-light ${listening || speaking || pending ? "is-active" : ""}`} aria-hidden="true" />
-          <div className="voice-subtitles" tabIndex={0}>
-            {pending ? "Готовлю ответ…" : subtitle?.reply ?? (listening ? "Слушаю…" : "Задайте вопрос голосом или текстом")}
+          <div className="voice-subtitles">
+            {subtitle && lastReply && !pending ? (
+              <button type="button" className="voice-subtitle-reveal" aria-label="Показать ответ целиком"
+                onClick={() => setRevealedReply(lastReply.id)}>
+                <ProgressiveSubtitle key={lastReply.id} text={subtitle.reply} full={revealedReply === lastReply.id}
+                  progress={speechProgress} preparing={speechPreparing} rate={voiceRate} />
+              </button>
+            ) : <span role="status">{pending ? "Готовлю ответ…" : listening ? "Слушаю…" : "Задайте вопрос голосом или текстом"}</span>}
           </div>
           {subtitle?.draft && <button className="chip" type="button" onClick={closeVoice}>Открыть черновик в чате</button>}
         </div>
@@ -381,6 +414,37 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
       </form>
       {voiceError && <p className="hint check-warn">! {voiceError}</p>}
     </div>
+  );
+}
+
+function ProgressiveSubtitle({ text, full, progress, preparing, rate }: {
+  text: string; full: boolean; progress: number | null; preparing: boolean; rate: number;
+}) {
+  const [visible, setVisible] = useState(1);
+  const caption = useRef<HTMLSpanElement>(null);
+  const [reducedMotion] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const words = text.match(/\S+\s*|^\s+/g) ?? [text];
+  useEffect(() => {
+    if (full || reducedMotion || preparing || progress !== null || visible >= words.length) return;
+    const timer = window.setTimeout(() => setVisible(count => count + 1), 275 / rate);
+    return () => window.clearTimeout(timer);
+  }, [full, reducedMotion, preparing, progress, visible, words.length, rate]);
+  const length = full || reducedMotion ? words.length : preparing ? 0
+    : progress === null ? visible : Math.min(words.length, Math.max(1, Math.ceil(words.length * progress)));
+  useEffect(() => {
+    const scroll = caption.current?.closest(".voice-subtitles");
+    if (scroll) scroll.scrollTop = full ? 0 : scroll.scrollHeight;
+  }, [full, length]);
+  return (
+    <>
+      <span className="voice-caption-announcement" role="status">{text}</span>
+      <span aria-hidden="true" ref={caption}>
+        {length === 0 && "…"}
+        {words.slice(0, length).map((word, index) => (
+          <span key={index} className={full || reducedMotion ? undefined : "voice-subtitle-word"}>{word}</span>
+        ))}
+      </span>
+    </>
   );
 }
 
