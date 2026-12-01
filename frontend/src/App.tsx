@@ -5,6 +5,40 @@ import { Home } from "./components/Home";
 import type { Account, Client, Payment } from "./types";
 
 type Tab = "home" | "payments" | "assistant" | "documents" | "more";
+type Theme = "system" | "light" | "dark";
+
+const THEME_KEY = "sber-demo-theme";
+
+const THEMES: { id: Theme; label: string; icon: string }[] = [
+  { id: "system", label: "Как в системе", icon: "◐" },
+  { id: "light", label: "Светлая тема", icon: "☀" },
+  { id: "dark", label: "Тёмная тема", icon: "☾" },
+];
+
+function useTheme() {
+  const [theme, setTheme] = useState<Theme>(() => {
+    const saved = window.localStorage.getItem(THEME_KEY);
+    return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
+  });
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const resolved = theme === "system" ? (media.matches ? "dark" : "light") : theme;
+      document.documentElement.dataset.theme = resolved;
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [theme]);
+
+  const change = (next: Theme) => {
+    window.localStorage.setItem(THEME_KEY, next);
+    setTheme(next);
+  };
+
+  return { theme, change };
+}
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "home", label: "Главный", icon: "⌂" },
@@ -22,6 +56,7 @@ export function App() {
   const [payments, setPayments] = useState<Payment[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const { theme, change: changeTheme } = useTheme();
 
   useEffect(() => {
     api
@@ -66,32 +101,56 @@ export function App() {
   }
 
   const client = clients.find((c) => c.id === clientId);
+  const clock = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="logo">СБ</span>
-          <div>
-            <div className="brand-title">СберБизнес</div>
-            <div className="badge-sim">Демо · имитация банка</div>
-          </div>
+    <div className="device">
+      <div className="app">
+        <div className="statusbar" aria-hidden="true">
+          <span>{clock}</span>
+          <span className="island" />
+          <span>●●● ▮</span>
         </div>
-        <label className="client-switch">
-          <span className="sr-only">Клиент</span>
-          <select
-            value={clientId ?? ""}
-            onChange={(e) => setClientId(Number(e.target.value))}
-            aria-label="Выбор клиента"
-          >
-            {clients.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </header>
+
+        <header className="topbar">
+          <div className="brand">
+            <span className="logo">СБ</span>
+            <div>
+              <div className="brand-title">СберБизнес</div>
+              <div className="badge-sim">Демо · имитация банка</div>
+            </div>
+          </div>
+          <div className="top-actions">
+            <div className="theme-switch" role="group" aria-label="Тема оформления">
+              {THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-label={t.label}
+                  title={t.label}
+                  aria-pressed={theme === t.id}
+                  onClick={() => changeTheme(t.id)}
+                >
+                  {t.icon}
+                </button>
+              ))}
+            </div>
+            <label className="client-switch">
+              <span className="sr-only">Клиент</span>
+              <select
+                value={clientId ?? ""}
+                onChange={(e) => setClientId(Number(e.target.value))}
+                aria-label="Выбор клиента"
+              >
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </header>
 
       <main className="content">
         {clientId === null ? (
@@ -128,6 +187,7 @@ export function App() {
       </nav>
 
       {toast && <div className="toast" role="status">{toast}</div>}
+      </div>
     </div>
   );
 }
