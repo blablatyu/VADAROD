@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 
-from agent import llm, orchestrator, parser
+from agent import llm, orchestrator, parser, pronunciation, speech
 from agent.models import ChatSession
 from banking.models import Account, BankTransaction
 from banking.seed import load_seed
@@ -53,6 +53,74 @@ class ParserTests(SimpleTestCase):
 
     def test_previous_counterparty_pronoun(self):
         self.assertTrue(parser.parse("переведи ему 100")["uses_previous_counterparty"])
+
+    def test_spoken_amounts_are_converted(self):
+        intent = parser.parse("ну переведи, пожалуйста, две тысячи пятьсот рублей ооо альфа за аренду")
+        self.assertEqual(intent["intent"], "PREPARE_PAYMENT")
+        self.assertEqual(intent["amount"], "2500")
+        self.assertEqual(intent["counterparty_query"], "ооо альфа")
+        self.assertEqual(intent["purpose"], "аренду")
+
+    def test_spoken_fraction_and_number_forms(self):
+        self.assertEqual(parser.parse("оплати альфа полторы тысячи")["amount"], "1500")
+        self.assertEqual(parser.parse("оплати альфа пятьсот сорок пять рублей")["amount"], "545")
+        self.assertEqual(parser.parse("покажи операции за семь дней")["intent"], "TRANSACTIONS")
+
+
+class PronunciationTests(SimpleTestCase):
+    def test_amounts_are_spoken_with_correct_morphology(self):
+        self.assertEqual(
+            pronunciation.prepare("Сумма: 450.00 BYN."),
+            "Сумма: четыреста пятьдесят рублей.",
+        )
+        self.assertEqual(
+            pronunciation.prepare("1 234,50 BYN"),
+            "одна тысяча двести тридцать четыре рубля и пятьдесят копеек.",
+        )
+
+    def test_date_is_spoken_in_russian(self):
+        self.assertEqual(pronunciation.prepare("Платёж от 2026-11-24"), "Платёж от 24 ноября 2026 года.")
+
+    def test_legal_forms_are_spelled_out(self):
+        self.assertEqual(
+            pronunciation.prepare("ООО Альфа, УНП 191234567"),
+            "О О О Альфа, У Н П 191234567.",
+        )
+
+    def test_technical_ids_are_not_read_letter_by_letter(self):
+        text = pronunciation.prepare("Черновик платежа pay_ab12cd34 готов")
+        self.assertNotIn("pay_", text)
+        self.assertIn("платежа готов", text)
+
+    def test_stress_marks_are_only_for_neural_voice(self):
+        self.assertIn("перевед+ите", pronunciation.prepare("Переведите 450 BYN", stress_marks=True).lower())
+        self.assertEqual(pronunciation.prepare("Переведите 450 BYN"), "Переведите четыреста пятьдесят рублей.")
+
+
+class SpeechStatusTests(SimpleTestCase):
+    @override_settings(VOICE_PROVIDER="browser")
+    def test_browser_provider_has_no_server_voice(self):
+        status = speech.status()
+        self.assertFalse(status["available"])
+        self.assertIsNone(status["engine"])
+        self.assertEqual(status["label"], "")
+
+    @override_settings(VOICE_PROVIDER="silero", VOICE_SILERO_MODEL="Z:/missing/model.pt")
+    def test_missing_model_is_reported_as_unavailable(self):
+        self.assertFalse(speech.status()["available"])
+
+    @override_settings(VOICE_PROVIDER="browser")
+    def test_synthesis_fails_cleanly_without_engine(self):
+        with self.assertRaises(ApiError):
+            speech.synthesize("Добрый день")
+
+    @override_settings(VOICE_PROVIDER="browser")
+    def test_status_endpoint_is_public_and_truthful(self):
+        response = self.client.get("/api/v1/chat/speech/status")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "available": False, "engine": None, "label": "", "speaker": "",
+        })
 
 
 class AgentFlowTests(TestCase):

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Chat } from "./components/Chat";
-import { localRussianVoices } from "./voice";
+import { localRussianVoices, sortRussianVoices } from "./voice";
 import { formatMoney, Home, TransactionList } from "./components/Home";
 import { Icon, type IconName } from "./components/Icon";
-import type { Account, BankTransaction, Client, Payment } from "./types";
+import type { Account, BankTransaction, Client, Payment, SpeechStatus } from "./types";
 
 type Tab = "home" | "history" | "payments" | "assistant";
 type Theme = "system" | "light" | "dark";
@@ -20,7 +20,7 @@ const VOICE_SPEED_PRESETS = [50, 75, 100, 125, 150, 175, 200];
 const MIN_VOICE_SPEED = 50;
 const MAX_VOICE_SPEED = 200;
 const VOICE_SPEED_BUTTON_STEP = 5;
-const NORMAL_VOICE_RATE = 1.62;
+const NORMAL_VOICE_RATE = 1;
 const voiceSpeedFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const formatVoiceSpeed = (speed: number) => `${voiceSpeedFormat.format(speed / 100)}x`;
 const TABS: { id: Tab; label: string; icon: IconName }[] = [
@@ -72,13 +72,19 @@ export function App() {
     localStorage.setItem("demo-assistant-voice-speed", String(voiceSpeed));
   }, [voiceSpeed]);
   const voiceSpeedLabel = formatVoiceSpeed(voiceSpeed);
-  const [voices, setVoices] = useState(localRussianVoices);
+  const [voices, setVoices] = useState(() => sortRussianVoices(localRussianVoices()));
+  const [speechStatus, setSpeechStatus] = useState<SpeechStatus | null>(null);
   useEffect(() => {
     const engine = window.speechSynthesis;
-    const sync = () => setVoices(localRussianVoices());
+    const sync = () => setVoices(sortRussianVoices(localRussianVoices()));
     engine?.addEventListener("voiceschanged", sync);
     sync();
     return () => engine?.removeEventListener("voiceschanged", sync);
+  }, []);
+  useEffect(() => {
+    api.speechStatus()
+      .then(setSpeechStatus)
+      .catch(() => setSpeechStatus({ available: false, engine: null, label: "", speaker: "" }));
   }, []);
   const [disabledProfiles, setDisabledProfiles] = useState<number[]>(() => {
     try {
@@ -166,11 +172,13 @@ export function App() {
         <label className="voice-setting">
           Голос помощника
           <select value={voices.some(voice => voice.voiceURI === voiceUri) ? voiceUri : ""}
-            disabled={!voices.length} onChange={(event) => {
+            disabled={!voices.length && !speechStatus?.available} onChange={(event) => {
               setVoiceUri(event.target.value);
               localStorage.setItem("demo-assistant-voice", event.target.value);
             }}>
-            <option value="">Дмитрий · нейроголос</option>
+            <option value="">
+              {speechStatus?.available ? `${speechStatus.label} · локально` : "Мужской голос браузера (авто)"}
+            </option>
             {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
           </select>
         </label>
@@ -299,7 +307,8 @@ export function App() {
                 <div className="screen chat-screen" hidden={tab !== "assistant"}>
                   {assistantEnabled
                     ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri}
-                        voiceRate={voiceSpeed / 100 * NORMAL_VOICE_RATE} onPaymentChanged={refresh} />
+                        voiceRate={voiceSpeed / 100 * NORMAL_VOICE_RATE}
+                        serverVoiceAvailable={Boolean(speechStatus?.available)} onPaymentChanged={refresh} />
                     : <div className="empty-state"><h1 className="page-title">Помощник выключен</h1>
                         <button className="btn btn-primary" type="button" onClick={toggleAssistant}>Включить помощника</button>
                       </div>}

@@ -1,0 +1,6 @@
+# Локальный нейроголос Silero v5 (мужской, с автоударениями).
+# Базовое демо работает и без этого файла: помощник переключится на голос браузера.
+# Установка: pip install -r requirements.txt -r requirements-voice.txt
+#            python manage.py setup_voice
+torch>=2.0
+numpy>=1.24

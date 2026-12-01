@@ -59,6 +59,11 @@ def session_detail(request, session_id):
     return ok(_session_payload(_get_session(session_id, client_id)))
 
 
+@api(["GET"])
+def speech_status(request):
+    return ok(speech.status())
+
+
 @api(["POST"])
 def speak(request):
     text = require_str(json_body(request), "text", max_length=4000)

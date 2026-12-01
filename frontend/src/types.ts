@@ -1,5 +1,12 @@
 export type Client = { id: number; name: string };
 
+export type SpeechStatus = {
+  available: boolean;
+  engine: "silero" | "piper" | null;
+  label: string;
+  speaker: string;
+};
+
 export type Account = {
   iban: string;
   client_id: number;

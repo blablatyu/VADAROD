@@ -59,6 +59,98 @@ def _norm(text):
     return (text or "").strip().lower().replace("ё", "е")
 
 
+# Числа словами: распознавание речи часто возвращает «две тысячи пятьсот рублей»
+# вместо цифр, а банковские команды удобнее разбирать по цифрам.
+_SPOKEN_UNITS = {
+    "ноль": 0, "один": 1, "одна": 1, "одно": 1, "два": 2, "две": 2, "три": 3,
+    "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9,
+}
+_SPOKEN_TEENS = {
+    "десять": 10, "одиннадцать": 11, "двенадцать": 12, "тринадцать": 13,
+    "четырнадцать": 14, "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17,
+    "восемнадцать": 18, "девятнадцать": 19,
+}
+_SPOKEN_TENS = {
+    "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50,
+    "шестьдесят": 60, "семьдесят": 70, "восемьдесят": 80, "девяносто": 90,
+}
+_SPOKEN_HUNDREDS = {
+    "сто": 100, "двести": 200, "триста": 300, "четыреста": 400,
+    "пятьсот": 500, "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900,
+}
+_SPOKEN_SCALES = {
+    "тысяча": 1000, "тысячи": 1000, "тысяч": 1000,
+    "миллион": 1_000_000, "миллиона": 1_000_000, "миллионов": 1_000_000,
+}
+_SPOKEN_HALF = {"полтора", "полторы"}
+_SPOKEN_WORDS = (
+    set(_SPOKEN_UNITS) | set(_SPOKEN_TEENS) | set(_SPOKEN_TENS)
+    | set(_SPOKEN_HUNDREDS) | set(_SPOKEN_SCALES) | _SPOKEN_HALF
+)
+_WORD_RE = re.compile(r"[А-Яа-яЁё]+")
+FILLER_RE = re.compile(
+    r"^\s*(?:(?:ну|э+|слушай(?:те)?|извини(?:те)?|пожалуйста|так|вот|короче)"
+    r"[\s,.\-]+)+",
+    re.IGNORECASE,
+)
+
+
+def _spoken_value(tokens):
+    total = 0
+    current = 0
+    index = 0
+    if tokens and tokens[0] in _SPOKEN_HALF:
+        scale = _SPOKEN_SCALES.get(tokens[1]) if len(tokens) > 1 else None
+        if not scale:
+            return None
+        total = int(scale * 1.5)
+        index = 2
+    for token in tokens[index:]:
+        if token in _SPOKEN_UNITS:
+            current += _SPOKEN_UNITS[token]
+        elif token in _SPOKEN_TEENS:
+            current += _SPOKEN_TEENS[token]
+        elif token in _SPOKEN_TENS:
+            current += _SPOKEN_TENS[token]
+        elif token in _SPOKEN_HUNDREDS:
+            current += _SPOKEN_HUNDREDS[token]
+        elif token in _SPOKEN_SCALES:
+            total += (current or 1) * _SPOKEN_SCALES[token]
+            current = 0
+        else:
+            return None
+    return total + current
+
+
+def _spoken_numbers(text):
+    """Заменяет числительные словами на цифры: «две тысячи» → «2000»."""
+    matches = list(_WORD_RE.finditer(text))
+    spans = []
+    index = 0
+    while index < len(matches):
+        if matches[index].group(0).lower() not in _SPOKEN_WORDS:
+            index += 1
+            continue
+        end = index + 1
+        while end < len(matches) and matches[end].group(0).lower() in _SPOKEN_WORDS:
+            gap = text[matches[end - 1].end():matches[end].start()]
+            if gap.strip(" -"):
+                break
+            end += 1
+        value = _spoken_value([m.group(0).lower() for m in matches[index:end]])
+        if value is not None:
+            spans.append((matches[index].start(), matches[end - 1].end(), str(value)))
+        index = end
+    for start, end, value in reversed(spans):
+        text = text[:start] + value + text[end:]
+    return text
+
+
+def _clean_fillers(text):
+    text = FILLER_RE.sub("", text)
+    return re.sub(r"[\s,]+пожалуйста\s*([.!?]?)$", r"\1", text, flags=re.IGNORECASE)
+
+
 def _amount(text):
     text = PHONE_RE.sub(" ", text)
     cleaned = IBAN_RE.sub(" ", PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", text)))
@@ -103,7 +195,7 @@ def _bare_name(text):
 
 
 def parse(text):
-    t = (text or "").strip()
+    t = _spoken_numbers(_clean_fillers((text or "").strip()))
     low = _norm(t)
     result = {
         "intent": "UNKNOWN",
