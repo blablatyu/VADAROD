@@ -8,15 +8,17 @@ from decimal import Decimal
 
 from django.conf import settings
 
-from common.http import money
+from common.http import ApiError, money
+from payments.services import parse_amount
 
-from . import parser
+from . import llm, parser
 from .models import ChatSession
 from .tools import run_tool
 
 SUGGESTIONS = [
     "Сколько денег на счетах?",
-    "Покажи операции за последние 7 дней",
+    "Найди последнюю операцию с ООО Альфа",
+    "Оцени остаток через 14 дней",
     "Найди реквизиты ООО Альфа",
     "Подготовь платёж ООО Альфа на 450 BYN за канцтовары",
 ]
@@ -45,7 +47,7 @@ def _reply(text, steps=None, draft=None, clarification=False, error=None):
         "error": error,
         "suggestions": SUGGESTIONS if clarification or not steps else [],
         "mode": "demo-rules",
-        "llm_configured": settings.LLM_PROVIDER != "none",
+        "llm_configured": settings.LLM_PROVIDER == "ollama",
     }
 
 
@@ -65,37 +67,148 @@ def _balance_text(accounts_data):
     return lines, total
 
 
-def handle_balance(session, steps):
+def _read_balances(session, steps):
     s1 = run_tool("get_accounts", {"client_id": session.client_id}, "Получаю счета клиента")
     steps.append(s1)
     if not _ok(s1):
-        return _reply(f"Не удалось получить счета: {s1['error']}", steps)
-    accounts = s1["result"]["accounts"]
+        return None
+    accounts = []
+    for acc in s1["result"]["accounts"]:
+        step = run_tool("get_balance", {"client_id": session.client_id, "account_iban": acc["iban"]}, "Читаю остаток счёта")
+        steps.append(step)
+        balance = step["result"]["balance"] if _ok(step) else None
+        accounts.append({**acc, "balance": balance})
+    return accounts
+
+
+def handle_balance(session, steps):
+    accounts = _read_balances(session, steps)
+    if accounts is None:
+        return _reply(f"Не удалось получить счета: {steps[-1]['error']} Попробуйте ещё раз.", steps)
     if not accounts:
         return _reply("У клиента нет счетов в демо-данных.", steps)
-    for acc in accounts:
-        if acc["balance"] is not None:
-            steps.append(run_tool("get_balance", {"client_id": session.client_id, "account_iban": acc["iban"]}, "Проверяю остаток"))
     lines, total = _balance_text(accounts)
+    if all(acc["balance"] is None for acc in accounts):
+        return _reply("Остатки по счетам недоступны. Попробуйте ещё раз чуть позже.", steps)
     text = "Остатки по счетам (это текущий остаток по данным имитации банка):\n" + "\n".join(lines)
     text += f"\n\nИтого по счетам с данными: {money(total)} {settings.DEMO_CURRENCY}."
     return _reply(text, steps)
 
 
+def _transaction_query(intent):
+    return intent["counterparty_id"] or intent["counterparty_query"]
+
+
 def handle_transactions(session, intent, steps):
-    days = intent["days"] or 7
-    step = run_tool("get_transactions", {"client_id": session.client_id, "days": days}, "Смотрю операции")
+    query = _transaction_query(intent)
+    args = {"client_id": session.client_id, "days": intent["days"] or (30 if query else 7)}
+    if query:
+        cps, err, _ = _find_cp(session, intent, steps)
+        if err:
+            return _reply(f"Справочник недоступен. Повторите поиск позже. {err}", steps, error=err)
+        if cps and len(cps) > 1:
+            names = ", ".join(cp["name"] for cp in cps)
+            return _reply(f"Уточните контрагента: {names}.", steps, clarification=True)
+        args["query"] = cps[0]["name"] if cps else query
+    step = run_tool("get_transactions", args, "Ищу операции в истории")
     steps.append(step)
     if not _ok(step):
-        return _reply(f"Не удалось получить операции: {step['error']}", steps)
+        return _reply(f"Не удалось получить операции: {step['error']} Попробуйте ещё раз или измените период.", steps)
     txs = step["result"]["transactions"]
     if not txs:
-        return _reply(f"За последние {days} дн. операций нет в демо-данных.", steps)
-    lines = [f"• {t['date']} {t['counterparty']}: {t['amount']} {settings.DEMO_CURRENCY} ({t['status']})" for t in txs[:10]]
-    total = sum(Decimal(t["amount"]) for t in txs)
-    text = f"Операции за последние {days} дн. (по данным демо, в конце дата {step['result']['date_to']}):\n" + "\n".join(lines)
-    text += f"\n\nВсего: {money(total)} {settings.DEMO_CURRENCY}. Это исполненные документы, а не полная выписка по счёту."
+        return _reply("Операции не найдены. Уточните контрагента или расширьте период поиска.", steps, clarification=True)
+    lines = [
+        f"• {t['date']} · {t['counterparty']} · {t['amount']} {settings.DEMO_CURRENCY}. "
+        f"Назначение: {t['purpose'] or 'отсутствует в данных'}."
+        for t in txs[:1 if intent.get("latest_only") else 10]
+    ]
+    text = f"Источник — история исполненных операций демо-банка до {step['result']['date_to']}.\n\n" + "\n".join(lines)
+    if len(txs) > 10 and not intent.get("latest_only"):
+        text += "\n\nПоказаны 10 последних операций. Уточните период или контрагента, чтобы сузить поиск."
     return _reply(text, steps)
+
+
+def handle_repeat(session, intent, steps):
+    query = _transaction_query(intent)
+    if not query and session.last_counterparty_id and intent["uses_previous_counterparty"]:
+        query = session.last_counterparty_id
+    if not query:
+        return _reply("Чью последнюю оплату повторить? Укажите контрагента.", steps, clarification=True)
+    cps, err, _ = _find_cp(session, {**intent, "counterparty_query": query}, steps)
+    if err:
+        return _reply(f"Не удалось проверить получателя. Повторите запрос позже. {err}", steps, error=err)
+    if not cps or len(cps) != 1:
+        return _reply("Уточните название или УНП получателя для повторного платежа.", steps, clarification=True)
+    cp = cps[0]
+    step = run_tool("get_transactions", {
+        "client_id": session.client_id, "query": cp["name"], "direction": "OUT", "limit": 1,
+    }, "Ищу последнюю исходящую операцию получателю")
+    steps.append(step)
+    if not _ok(step):
+        return _reply(f"История недоступна. Повторите запрос позже. {step['error']}", steps)
+    transactions = step["result"]["transactions"]
+    if not transactions or parser._norm(transactions[0]["counterparty"]) != parser._norm(cp["name"]):
+        return _reply("Нет подходящей исходящей операции. Уточните получателя или задайте сумму для нового платежа.", steps, clarification=True)
+    previous = transactions[0]
+    purpose = intent["purpose"] or previous["purpose"]
+    if not purpose:
+        return _reply(
+            f"Найдена операция от {previous['date']} на {previous['amount']} {settings.DEMO_CURRENCY}. "
+            "В истории отсутствует назначение. Уточните его, например: «за канцтовары».",
+            steps, clarification=True,
+        )
+    result = handle_prepare(session, {
+        **intent, "counterparty_id": cp["id"], "amount": intent["amount"] or previous["amount"], "purpose": purpose,
+    }, steps, counterparty=cp)
+    result["reply"] = f"Операция из истории от {previous['date']} на {previous['amount']} {settings.DEMO_CURRENCY}.\n\n" + result["reply"]
+    return result
+
+
+def handle_forecast(session, intent, steps):
+    currency = settings.DEMO_CURRENCY
+    if intent["currency"] and intent["currency"] != currency:
+        return _reply(f"Прогноз доступен в валюте {currency}. Уточните сумму в этой валюте.", clarification=True)
+    try:
+        amount = parse_amount(intent["amount"]) if intent["amount"] is not None else None
+    except ApiError as exc:
+        return _reply(exc.message, clarification=True)
+    days = intent["days"] or 14
+    accounts = _read_balances(session, steps)
+    if not accounts or all(a["balance"] is None for a in accounts):
+        return _reply("Остатки недоступны. Попробуйте снова чуть позже.", steps)
+    _, total = _balance_text(accounts)
+    missing = any(a["balance"] is None for a in accounts)
+    history = run_tool("get_transactions", {
+        "client_id": session.client_id, "days": days, "direction": "OUT", "limit": 200,
+    }, "Читаю прошлые списания для прогноза")
+    steps.append(history)
+    facts = f"Факт: известный остаток по счетам — {money(total)} {currency}."
+    if missing:
+        facts += " По части счетов данных об остатке нет."
+    txs = history["result"]["transactions"] if _ok(history) else []
+    if not txs or len(txs) == 200:
+        reason = "История недоступна." if not _ok(history) else (
+            "История превысила лимит выборки." if txs else "За этот период в доступной истории нет списаний."
+        )
+        text = f"{facts}\n\n{reason} Прогноз на {days} дн. рассчитать нельзя."
+        if amount is not None:
+            best = max(Decimal(a["balance"]) for a in accounts if a["balance"] is not None)
+            text += f" Наибольший известный остаток на одном счёте — {money(best)} {currency}, запрошено {money(amount)} {currency}."
+        return _reply(text, steps)
+    spent = sum(Decimal(t["amount"]) for t in txs)
+    extra = amount if amount is not None else Decimal(0)
+    estimate = total - spent - extra
+    extra_text = f" Учитываю дополнительно {money(extra)} {currency} по вашему запросу." if extra else ""
+    decision = "Возможен дефицит." if estimate < 0 else "По этому сценарию суммарный остаток положительный."
+    if estimate == 0:
+        decision = "По этому сценарию свободный остаток равен нулю."
+    return _reply(
+        f"{facts} В доступной истории за {days} дн. списано {money(spent)} {currency}.\n\n"
+        f"Допущение: за следующие {days} дн. списания повторятся.{extra_text} "
+        f"Расчётный остаток — {money(estimate)} {currency}. {decision} "
+        "Расчёт суммарный. Будущих поступлений и обязательных платежей в демо-данных нет.",
+        steps,
+    )
 
 
 def _retry_query(query):
@@ -158,10 +271,16 @@ def handle_find(session, intent, steps):
     return _reply(text, steps)
 
 
-def handle_prepare(session, intent, steps):
+def handle_prepare(session, intent, steps, counterparty=None):
     if intent["amount"] is None:
+        if not (_transaction_query(intent) or (intent["uses_previous_counterparty"] and session.last_counterparty_id)):
+            return _reply("Укажите получателя и сумму платежа, например «ООО Альфа 450 BYN».", steps, clarification=True)
         return _reply("Уточните сумму платежа, например: «Подготовь платёж ООО Альфа на 450 BYN».", steps, clarification=True)
-    cps, err, queried = _find_cp(session, intent, steps)
+    try:
+        parse_amount(intent["amount"])
+    except ApiError as exc:
+        return _reply(exc.message, steps, clarification=True, error=exc.code)
+    cps, err, queried = ([counterparty], None, True) if counterparty else _find_cp(session, intent, steps)
     if err:
         return _reply(err, steps, error=err)
     if not queried:
@@ -172,16 +291,16 @@ def handle_prepare(session, intent, steps):
         names = "\n".join(f"• {c['id']} {c['name']}" for c in cps)
         return _reply(f"Уточните получателя:\n{names}", steps, clarification=True)
     cp = cps[0]
+    if not intent["purpose"]:
+        return _reply("Укажите назначение платежа, например «за канцтовары».", steps, clarification=True)
     amount = intent["amount"]
     currency = intent["currency"] or settings.DEMO_CURRENCY
 
-    accounts = steps[0]["result"]["accounts"] if steps and steps[0].get("tool") == "get_accounts" and _ok(steps[0]) else None
-    if accounts is None:
-        s = run_tool("get_accounts", {"client_id": session.client_id}, "Получаю счета клиента")
-        steps.append(s)
-        if not _ok(s):
-            return _reply(f"Не удалось получить счета: {s['error']}", steps, error=s["error"])
-        accounts = s["result"]["accounts"]
+    s = run_tool("get_accounts", {"client_id": session.client_id}, "Получаю счета клиента")
+    steps.append(s)
+    if not _ok(s):
+        return _reply(f"Не удалось получить счета: {s['error']}", steps, error=s["error"])
+    accounts = s["result"]["accounts"]
 
     candidates = [a for a in accounts if a["balance"] is not None]
     if not candidates:
@@ -203,6 +322,7 @@ def handle_prepare(session, intent, steps):
         "amount": amount,
         "currency": currency,
         "purpose": intent["purpose"],
+        "recipient_iban": intent.get("recipient_iban"),
     }
     v = run_tool("validate_payment", base, "Проверяю платёж")
     steps.append(v)
@@ -214,7 +334,11 @@ def handle_prepare(session, intent, steps):
         session.last_error_code = first["code"]
         session.last_error_message = first["message"]
         session.save(update_fields=["last_error_code", "last_error_message"])
-        return _reply(f"Черновик не создан. {first['message']}", steps, error=first["code"], clarification=first["code"] == "RECIPIENT_ACCOUNT_REQUIRED")
+        message = first["message"]
+        needs_iban = first["code"] in {"RECIPIENT_ACCOUNT_REQUIRED", "COUNTERPARTY_ACCOUNT_MISMATCH"}
+        if needs_iban:
+            message += "\n" + "\n".join(cp["accounts"])
+        return _reply(f"Черновик не создан. {message}", steps, error=first["code"], clarification=needs_iban)
 
     p = run_tool("prepare_payment", base, "Создаю черновик (без списания)")
     steps.append(p)
@@ -266,8 +390,7 @@ def handle_why(session, intent, steps):
     return _reply("Не нашёл отказа в текущем диалоге. Укажите номер платежа (pay_…).", steps, clarification=True)
 
 
-def process_message(session: ChatSession, text: str):
-    intent = parser.parse(text)
+def _dispatch(session, intent):
     kind = intent["intent"]
     steps = []
     if kind == "GREETING":
@@ -284,6 +407,10 @@ def process_message(session: ChatSession, text: str):
         return handle_balance(session, steps)
     if kind == "TRANSACTIONS":
         return handle_transactions(session, intent, steps)
+    if kind == "FORECAST":
+        return handle_forecast(session, intent, steps)
+    if kind == "REPEAT_PAYMENT":
+        return handle_repeat(session, intent, steps)
     if kind == "FIND_COUNTERPARTY":
         return handle_find(session, intent, steps)
     if kind == "PREPARE_PAYMENT":
@@ -292,4 +419,73 @@ def process_message(session: ChatSession, text: str):
         return handle_status(session, intent, steps)
     if kind == "WHY_REJECTED":
         return handle_why(session, intent, steps)
+    if kind == "EXPLAIN":
+        if session.last_explanation:
+            return _reply(session.last_explanation)
+        return _reply("Сначала задайте банковский вопрос, чтобы я мог объяснить, откуда взял ответ.")
     return _reply("Не понял запрос.", clarification=True)
+
+
+_CONTEXT_INTENTS = {"PREPARE_PAYMENT", "REPEAT_PAYMENT", "FIND_COUNTERPARTY", "TRANSACTIONS", "FORECAST"}
+
+
+def _continue_request(text, intent, pending):
+    if not pending or intent["intent"] not in {"FOLLOW_UP", "UNKNOWN", "FIND_COUNTERPARTY"}:
+        return intent
+    if intent["intent"] == "FIND_COUNTERPARTY" and re.search(r"найди|реквизит|покажи|кто", parser._norm(text)):
+        return intent
+    extra = {key: value for key, value in intent.items() if key != "intent" and value}
+    if not extra.get("purpose") and pending["intent"] in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"}:
+        extra["purpose"] = parser._purpose(" " + text) or pending["purpose"]
+    if text.lower().startswith("за "):
+        extra["purpose"] = text[3:].strip(" .!?")[:200]
+    has_recipient = _transaction_query(pending) or _transaction_query(intent)
+    if not has_recipient and not extra.get("recipient_iban") and not text.lower().startswith("за "):
+        candidate = parser._bare_name(text)
+        if candidate:
+            extra["counterparty_query"] = candidate
+    elif not any(extra.get(key) for key in ("counterparty_query", "counterparty_id", "amount", "recipient_iban")) and extra.get("purpose") == pending.get("purpose"):
+        candidate = parser._bare_name(text)
+        if candidate:
+            extra["counterparty_query"] = candidate
+    if extra.get("counterparty_query"):
+        extra["counterparty_id"] = None
+    return {**pending, **extra}
+
+
+def _save_context(session, intent, result, keep_pending=False):
+    kind = intent["intent"]
+    if not keep_pending:
+        session.pending = intent if kind in _CONTEXT_INTENTS and result["clarification"] else {}
+    if kind in _CONTEXT_INTENTS or kind == "BALANCE" or kind == "PAYMENT_STATUS":
+        summaries = [step["title"] + (f" — {step['error']}" if step["error"] else "") for step in result["steps"]]
+        prefix = "Шаги: " + " → ".join(summaries) + ".\n\n" if summaries else ""
+        session.last_explanation = prefix + result["reply"]
+    session.save(update_fields=["pending", "last_explanation"])
+
+
+def process_message(session: ChatSession, text: str):
+    normalized = parser._norm(text).strip(" .!?")
+    if normalized in {"да", "подтверждаю", "отправляй", "нет", "отмена", "отмени"}:
+        if normalized in {"нет", "отмена", "отмени"} and session.pending:
+            session.pending = {}
+            session.save(update_fields=["pending"])
+            return _reply("Прекратил подготовку запроса.")
+        return _reply("Для подтверждения или отмены воспользуйтесь кнопками в карточке черновика.")
+
+    pending = session.pending
+    mode = "demo-rules"
+    intent = parser.parse(text)
+    if settings.LLM_PROVIDER == "ollama":
+        try:
+            intent = llm.plan(text, pending, session.last_counterparty_id)
+            mode = "local-llm"
+        except llm.ModelUnavailable:
+            mode = "llm-fallback"
+    intent = _continue_request(text, intent, pending)
+    if intent["intent"] == "TRANSACTIONS":
+        intent["latest_only"] = bool(re.search(r"последн(?:яя|юю|ий|его|ее)|крайнюю", normalized)) or intent.get("latest_only", False)
+    result = _dispatch(session, intent)
+    _save_context(session, intent, result, keep_pending=intent["intent"] in {"EXPLAIN", "WHY_REJECTED"})
+    result["mode"] = mode
+    return result

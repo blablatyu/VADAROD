@@ -35,7 +35,6 @@ def chat(request):
     else:
         session = ChatSession.objects.create(client_id=client_id)
     reply = orchestrator.process_message(session, message)
-    session.save()
     return ok({"session": _session_payload(session), "reply": reply})
 
 

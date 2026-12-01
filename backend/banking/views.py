@@ -1,4 +1,4 @@
-from common.http import api, ok, query_int
+from common.http import ApiError, api, ok, query_int
 
 from . import services
 
@@ -21,7 +21,12 @@ def balance(request, iban):
 @api(["GET"])
 def transactions(request):
     client_id = query_int(request, "client_id")
-    limit = min(int(request.GET.get("limit", 50) or 50), 200)
+    try:
+        limit = int(request.GET.get("limit", 50))
+    except ValueError:
+        limit = 0
+    if not 1 <= limit <= 200:
+        raise ApiError("INVALID_ARGUMENT", "Укажите лимит от 1 до 200.", 400)
     return ok(
         {
             "transactions": services.list_transactions(

@@ -9,17 +9,18 @@ from decimal import Decimal, InvalidOperation
 
 CP_ID_RE = re.compile(r"CP-\d{3}", re.IGNORECASE)
 PAY_ID_RE = re.compile(r"pay_[0-9a-f]{16}", re.IGNORECASE)
+IBAN_RE = re.compile(r"\bBY\d{2}[A-Z0-9]{24}\b", re.IGNORECASE)
 
 LEGAL_FORMS = r"ООО|ОАО|ЗАО|ПАО|РУП|УП|ОДО|ИП"
 # «ООО Альфа», «ооо «Альфа»», «РУП Минскэнерго». Одно слово после организационной формы,
 # потому что следующий токен часто предлог («ООО Альфа на 450»).
 NAME_RE = re.compile(
-    rf"(?:{LEGAL_FORMS})\s*[«\"']?([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9\-]*)",
+    rf"\b(?:{LEGAL_FORMS})(?:\s+|(?=[«\"']))[«\"']?([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9\-]*)",
     re.IGNORECASE,
 )
 QUOTED_RE = re.compile(r"[«\"']([A-Za-zА-Яа-яЁё0-9][^»\"']{1,40})[»\"']")
 AMOUNT_RE = re.compile(
-    r"(?<![\w.])(\d{1,3}(?:[ \u00a0]\d{3})+|\d+)(?:[.,](\d{1,2}))?(?![\w])\s*(BYN|byn|бел\.?\s*руб\w*|руб\w*)?",
+    r"(?<![\w.])([-−]?(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d+))(?:[.,](\d+))?(?![\w])\s*(BYN|бел\.?\s*руб\w*|руб\w*)?",
     re.IGNORECASE,
 )
 
@@ -55,13 +56,14 @@ def _norm(text):
 
 
 def _amount(text):
-    cleaned = PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", text))
+    cleaned = IBAN_RE.sub(" ", PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", text)))
+    cleaned = re.sub(r"\bУНП\s*\d{9}\b", " ", cleaned, flags=re.IGNORECASE)
     candidates = list(AMOUNT_RE.finditer(cleaned))
     if not candidates:
         return None
     with_currency = [m for m in candidates if m.group(3)]
     m = with_currency[0] if with_currency else candidates[0]
-    whole = re.sub(r"[ \u00a0]", "", m.group(1))
+    whole = re.sub(r"[ \u00a0]", "", m.group(1)).replace("−", "-")
     frac = m.group(2) or ""
     try:
         value = Decimal(f"{whole}.{frac}" if frac else whole)
@@ -87,7 +89,7 @@ def _bare_name(text):
     Берём слова из части до «за <назначение>», отбрасываем числа, валюту и служебные слова.
     """
     head = re.split(r"\sза\s", text, maxsplit=1, flags=re.IGNORECASE)[0]
-    head = PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", head))
+    head = IBAN_RE.sub(" ", PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", head)))
     head = re.sub(r"\d+(?:[.,]\d+)?", " ", head)
     tokens = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]{2,}", head)
     keep = [w for w in tokens if _norm(w) not in STOPWORDS]
@@ -123,8 +125,16 @@ def parse(text):
     pay = PAY_ID_RE.search(t)
     if pay:
         result["payment_id"] = pay.group(0)
+    iban = IBAN_RE.search(t)
+    if iban:
+        result["recipient_iban"] = iban.group(0).upper()
     result["amount"] = _amount(t)
-    if re.search(r"\b(byn|бел\.?\s*руб|руб)", low):
+    currency = re.search(r"\b(BYN|RUB|USD|EUR|PLN|CNY|GBP)\b", t, re.IGNORECASE)
+    if currency:
+        result["currency"] = currency.group(1).upper()
+    elif re.search(r"₽|российск\w*\s+руб", low):
+        result["currency"] = "RUB"
+    elif re.search(r"\bбел(?:орусск\w*)?\.?\s*руб", low):
         result["currency"] = "BYN"
     result["purpose"] = _purpose(t)
     days = re.search(r"(\d+)\s*(дн|day)", low)
@@ -137,6 +147,8 @@ def parse(text):
         r"отклон|отказ|ошиб|не прош|не исполн|не удал|заблок|лимит", low
     ):
         result["intent"] = "WHY_REJECTED"
+    elif re.search(r"почему|объясни|как (?:ты )?посчитал", low):
+        result["intent"] = "EXPLAIN"
     elif pay or re.search(r"статус", low) or (
         re.search(r"исполнен|прош|выполнен", low)
         and re.search(r"платеж|перевод|последн", low)
@@ -146,6 +158,16 @@ def parse(text):
         result["intent"] = "DEAL_UNSUPPORTED"
     elif re.search(r"календар|напомн", low):
         result["intent"] = "CALENDAR_UNSUPPORTED"
+    elif re.search(r"прогноз|хватит|достаточн|сколько останется|остат\w*\s+через", low):
+        result["intent"] = "FORECAST"
+        if days and not re.search(r"\d[.,\d ]*\s*(?:byn|руб)", low):
+            result["amount"] = None
+    elif re.search(r"повтор", low) and re.search(r"платеж|перевод|оплат", low):
+        result["intent"] = "REPEAT_PAYMENT"
+    elif re.search(r"операц|транзакц|истори|выписк", low) or (
+        re.search(r"найди|покажи|последн", low) and re.search(r"платеж|перевод", low)
+    ):
+        result["intent"] = "TRANSACTIONS"
     elif re.search(
         r"подготов|перевед|перевод|перечисл|платеж|оплат|заплат|оплач|отправ|скинь|закин",
         low,
@@ -167,7 +189,11 @@ def parse(text):
 
     if result["intent"] in ("FIND_COUNTERPARTY", "PREPARE_PAYMENT") and not result["counterparty_query"]:
         result["counterparty_query"] = _bare_name(t)
-    if result["intent"] != "PREPARE_PAYMENT":
+    if result["intent"] in {"FIND_COUNTERPARTY", "PREPARE_PAYMENT", "REPEAT_PAYMENT", "TRANSACTIONS"}:
+        unp = re.search(r"\bУНП\s*(\d{9})\b", t, re.IGNORECASE)
+        if unp:
+            result["counterparty_query"] = unp.group(1)
+    if result["intent"] not in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"}:
         result["purpose"] = ""
 
     return result

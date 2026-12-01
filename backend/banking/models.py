@@ -49,6 +49,7 @@ class BankTransaction(models.Model):
     direction = models.CharField(max_length=3, default="OUT")
     status = models.CharField(max_length=50, default="Исполнен")
     doc_no = models.CharField(max_length=40, blank=True, default="")
+    purpose = models.CharField(max_length=200, blank=True, default="")
     payment_id = models.CharField(max_length=40, blank=True, default="")
 
     class Meta:

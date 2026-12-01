@@ -4,8 +4,20 @@ export type Account = {
   iban: string;
   client_id: number;
   balance: string | null;
+  currency: string;
   note: string;
   simulated: boolean;
+};
+
+export type BankTransaction = {
+  id: number;
+  date: string;
+  counterparty: string;
+  amount: string;
+  currency: string;
+  direction: "IN" | "OUT";
+  purpose: string;
+  status: string;
 };
 
 export type PaymentStatus =

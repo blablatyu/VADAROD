@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, ApiError, newIdempotencyKey } from "../api";
 import type { Payment } from "../types";
+import { formatMoney } from "./Home";
 
 type Props = {
   clientId: number;
@@ -61,9 +62,11 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
         <dt>УНП</dt>
         <dd>{draft.recipient_unp}</dd>
         <dt>Сумма</dt>
-        <dd className="amount">{draft.amount} {draft.currency}</dd>
+        <dd className="amount">{formatMoney(draft.amount)} {draft.currency}</dd>
         <dt>Счёт списания</dt>
         <dd className="mono">{draft.account_iban}</dd>
+        <dt>Счёт получателя</dt>
+        <dd className="mono">{draft.recipient_iban}</dd>
         <dt>Назначение</dt>
         <dd>{draft.purpose || "Не указано"}</dd>
       </dl>

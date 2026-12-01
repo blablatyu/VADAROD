@@ -6,6 +6,7 @@ type RecognitionLike = {
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort: () => void;
 };
 
 type RecognitionCtor = new () => RecognitionLike;

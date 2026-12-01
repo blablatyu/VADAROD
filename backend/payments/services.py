@@ -38,6 +38,8 @@ def parse_amount(raw):
         raise ApiError("INVALID_AMOUNT", "Сумма должна быть числом.", 400)
     if not value.is_finite() or value <= 0:
         raise ApiError("INVALID_AMOUNT", "Сумма должна быть больше нуля.", 400)
+    if value.adjusted() > 15:
+        raise ApiError("INVALID_AMOUNT", "Сумма превышает допустимую длину.", 400)
     if value != value.quantize(Decimal("0.01")):
         raise ApiError("INVALID_AMOUNT", "Сумма не может содержать больше двух знаков после запятой.", 400)
     return value
@@ -88,7 +90,9 @@ def validate_payment(client_id, account_iban, counterparty_id, amount_raw, curre
         if not client.counterparties.filter(id=counterparty.id).exists():
             checks.append(_check("COUNTERPARTY_NOT_LINKED", "error", f"{counterparty.name} не привязан к клиенту."))
         cp_ifaces = [a.iban for a in counterparty.accounts.all()]
-        if recipient_iban is None and len(cp_ifaces) > 1:
+        if not cp_ifaces:
+            checks.append(_check("RECIPIENT_ACCOUNT_UNAVAILABLE", "error", "У получателя нет счёта в справочнике."))
+        elif recipient_iban is None and len(cp_ifaces) > 1:
             checks.append(_check("RECIPIENT_ACCOUNT_REQUIRED", "error", "У получателя несколько счетов. Уточните, на какой перевести."))
         elif recipient_iban is not None and recipient_iban not in cp_ifaces:
             checks.append(_check("COUNTERPARTY_ACCOUNT_MISMATCH", "error", "Указанный счёт не относится к этому получателю."))

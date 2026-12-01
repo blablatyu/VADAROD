@@ -3,6 +3,7 @@ import { api, ApiError } from "../api";
 import { startVoiceInput, getRecognitionCtor } from "../voice";
 import type { ChatReply, Payment, Step } from "../types";
 import { DraftCard } from "./DraftCard";
+import { Icon } from "./Icon";
 
 type Message =
   | { id: number; role: "user"; text: string }
@@ -10,13 +11,17 @@ type Message =
 
 type Props = {
   clientId: number;
+  prompt?: { text: string };
   onPaymentChanged: () => void;
 };
 
-const WELCOME =
-  "Здравствуйте! Я AI-помощник. Могу показать остатки, найти контрагента, подготовить платёж (черновик) и объяснить результат. Ничего не отправляю в банк без вашего подтверждения.";
+const STARTERS = [
+  "Сколько денег на счетах?",
+  "Найди последнюю операцию с ООО Альфа",
+  "Оцени остаток через 14 дней",
+];
 
-export function Chat({ clientId, onPaymentChanged }: Props) {
+export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [input, setInput] = useState("");
@@ -24,18 +29,28 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const nextId = useRef(1);
+  const sending = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const recRef = useRef<ReturnType<typeof startVoiceInput>>(null);
   const voiceSupported = getRecognitionCtor() !== null;
+  const lastReply = messages[messages.length - 1];
+
+  useEffect(() => {
+    if (prompt) setInput(prompt.text);
+  }, [prompt]);
+
+  useEffect(() => () => { recRef.current?.abort(); }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion ? "instant" : "smooth" });
   }, [messages.length, pending]);
 
   async function send(text: string) {
     const message = text.trim();
-    if (!message || pending) return;
+    if (!message || sending.current) return;
+    sending.current = true;
     const userId = nextId.current++;
     setMessages((m) => [...m, { id: userId, role: "user", text: message }]);
     setInput("");
@@ -53,7 +68,7 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
           id: nextId.current++,
           role: "assistant",
           reply: {
-            reply: `Ошибка: ${text} Платёж не создан и не выполнен.`,
+            reply: text,
             steps: [],
             draft: null,
             clarification: false,
@@ -65,6 +80,7 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
         },
       ]);
     } finally {
+      sending.current = false;
       setPending(false);
     }
   }
@@ -103,8 +119,24 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
 
   return (
     <div className="chat">
-      <div className="chat-scroll" ref={scrollRef}>
-        <div className="bubble bubble-assistant">{WELCOME}</div>
+      <div className="section-head chat-heading">
+        <h1 className="page-title">ИИ-помощник</h1>
+        {lastReply?.role === "assistant" && lastReply.reply.mode === "local-llm" &&
+          <span className="badge-sim">Локальная модель</span>}
+      </div>
+      <div className="chat-scroll" ref={scrollRef} role="log" aria-label="Диалог с помощником">
+        {!messages.length && (
+          <div className="chat-welcome">
+            <span className="welcome-icon"><Icon name="sparkle" /></span>
+            <h2>Чем помочь?</h2>
+            <p>Проверю остатки, найду операцию или подготовлю черновик платежа.</p>
+            <div className="chips">
+              {STARTERS.map((text) => (
+                <button key={text} type="button" className="chip" onClick={() => void send(text)}>{text}</button>
+              ))}
+            </div>
+          </div>
+        )}
       {messages.map((m) =>
         m.role === "user" ? (
           <div key={m.id} className="bubble bubble-user">
@@ -113,6 +145,7 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
         ) : (
           <div key={m.id} className="assistant-block">
             <div className="bubble bubble-assistant">{m.reply.reply}</div>
+            {m.reply.mode === "llm-fallback" && <p className="hint">Модель недоступна. Ответ сформирован в демо-режиме.</p>}
             {m.reply.steps.length > 0 && <StepTimeline steps={m.reply.steps} />}
             {m.reply.draft && (
               <DraftCard clientId={clientId} draft={m.reply.draft} onUpdate={updateDraft} />
@@ -129,7 +162,7 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
           </div>
         ),
       )}
-      {pending && <div className="bubble bubble-assistant typing">Агент выполняет шаги…</div>}
+      {pending && <div className="bubble bubble-assistant typing">Готовлю ответ…</div>}
       </div>
 
       <form
@@ -147,17 +180,17 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
           aria-label={listening ? "Остановить запись" : "Голосовой ввод"}
           title={voiceSupported ? "Голосовой ввод" : "Голос недоступен в этом браузере"}
         >
-          🎤
+          <Icon name="microphone" />
         </button>
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Например: Подготовь платёж ООО Альфа на 450 BYN за канцтовары"
+          placeholder="Напишите запрос"
           aria-label="Запрос агенту"
           maxLength={1000}
         />
-        <button type="submit" className="btn btn-primary" disabled={pending || !input.trim()}>
-          Отправить
+        <button type="submit" className="btn btn-primary send-button" aria-label="Отправить" disabled={pending || !input.trim()}>
+          <Icon name="send" />
         </button>
       </form>
       {voiceError && <p className="hint check-warn">! {voiceError}</p>}
@@ -167,7 +200,9 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
 
 function StepTimeline({ steps }: { steps: Step[] }) {
   return (
-    <ol className="timeline" aria-label="Шаги агента">
+    <details className="execution">
+      <summary>Шаги помощника · {steps.length}</summary>
+      <ol className="timeline" aria-label="Шаги агента">
       {steps.map((s) => (
         <li key={s.request_id} className={`step step-${s.status}`}>
           <span className="step-mark">{s.status === "ok" ? "✓" : "✕"}</span>
@@ -181,6 +216,7 @@ function StepTimeline({ steps }: { steps: Step[] }) {
           </div>
         </li>
       ))}
-    </ol>
+      </ol>
+    </details>
   );
 }
