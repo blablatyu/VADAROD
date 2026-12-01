@@ -1,0 +1,42 @@
+from common.http import api, ok, query_int
+
+from . import services
+
+
+@api(["GET"])
+def clients(request):
+    return ok({"clients": services.list_clients()})
+
+
+@api(["GET"])
+def accounts(request):
+    return ok({"accounts": services.list_accounts(query_int(request, "client_id"))})
+
+
+@api(["GET"])
+def balance(request, iban):
+    return ok(services.get_balance(query_int(request, "client_id"), iban))
+
+
+@api(["GET"])
+def transactions(request):
+    client_id = query_int(request, "client_id")
+    limit = min(int(request.GET.get("limit", 50) or 50), 200)
+    return ok(
+        {
+            "transactions": services.list_transactions(
+                client_id,
+                date_from=request.GET.get("date_from") or None,
+                date_to=request.GET.get("date_to") or None,
+                limit=limit,
+            ),
+            "note": "Исполненные операции демо-данных и платежи этой сессии. Не полная выписка по счёту.",
+        }
+    )
+
+
+@api(["GET"])
+def counterparties(request):
+    client_id = query_int(request, "client_id")
+    query = request.GET.get("query", "")
+    return ok({"counterparties": services.search_counterparties(client_id, query)})

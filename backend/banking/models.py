@@ -1,0 +1,55 @@
+from django.db import models
+
+
+class Client(models.Model):
+    id = models.PositiveIntegerField(primary_key=True)
+    name = models.CharField(max_length=200)
+    counterparties = models.ManyToManyField("Counterparty", blank=True, related_name="clients")
+
+    class Meta:
+        ordering = ["id"]
+
+
+class Account(models.Model):
+    iban = models.CharField(max_length=34)
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="accounts")
+    balance = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    note = models.CharField(max_length=300, blank=True, default="")
+
+    class Meta:
+        ordering = ["iban"]
+        constraints = [models.UniqueConstraint(fields=["client", "iban"], name="unique_client_account")]
+
+
+class Counterparty(models.Model):
+    id = models.CharField(max_length=20, primary_key=True)
+    name = models.CharField(max_length=200)
+    unp = models.CharField(max_length=20)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class CounterpartyAccount(models.Model):
+    counterparty = models.ForeignKey(Counterparty, on_delete=models.CASCADE, related_name="accounts")
+    iban = models.CharField(max_length=34, unique=True)
+
+    class Meta:
+        ordering = ["iban"]
+
+
+class BankTransaction(models.Model):
+    """Исполненная операция: из истории демо-данных или выполненный платёж (mock)."""
+
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="transactions")
+    account_iban = models.CharField(max_length=34, blank=True, default="")
+    date = models.DateField()
+    counterparty_name = models.CharField(max_length=200)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    direction = models.CharField(max_length=3, default="OUT")
+    status = models.CharField(max_length=50, default="Исполнен")
+    doc_no = models.CharField(max_length=40, blank=True, default="")
+    payment_id = models.CharField(max_length=40, blank=True, default="")
+
+    class Meta:
+        ordering = ["-date", "-id"]

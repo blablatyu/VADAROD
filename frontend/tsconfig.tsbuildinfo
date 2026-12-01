@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/voice.ts","./src/components/chat.tsx","./src/components/draftcard.test.tsx","./src/components/draftcard.tsx","./src/components/home.tsx","./src/test/setup.ts","./vite.config.ts"],"version":"5.9.3"}

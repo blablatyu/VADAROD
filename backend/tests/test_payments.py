@@ -1,0 +1,142 @@
+from decimal import Decimal
+
+from django.test import TestCase, override_settings
+
+from banking.models import Account, BankTransaction
+from banking.seed import load_seed
+from common.http import ApiError
+from payments import services
+from payments.models import Payment, PaymentStatus
+
+ALFA_ACCOUNT = "BY02BPSB30121962750139330010"
+CLIENT_20 = 20
+CLIENT_22 = 22
+LOW_FUNDS_ACCOUNT = "BY02BPSB30121962750139330011"
+
+
+class PaymentFlowTests(TestCase):
+    def setUp(self):
+        load_seed()
+        self.base_tx = BankTransaction.objects.count()
+
+    def _balance(self, client_id, iban):
+        return Account.objects.get(client_id=client_id, iban=iban).balance
+
+    def _prepare(self, amount="450", client_id=CLIENT_20, account=ALFA_ACCOUNT, counterparty="CP-001"):
+        return services.prepare_payment(
+            client_id, account, counterparty, amount, "BYN", purpose="канцтовары"
+        )
+
+    def test_prepare_creates_draft_without_debit(self):
+        before = self._balance(CLIENT_20, ALFA_ACCOUNT)
+        payment = self._prepare()
+        self.assertEqual(payment["status"], PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+
+    def test_no_payment_executes_without_explicit_confirmation(self):
+        before = self._balance(CLIENT_20, ALFA_ACCOUNT)
+        payment = self._prepare()
+        with self.assertRaises(ApiError) as ctx:
+            services.confirm_payment(payment["id"], CLIENT_20, "key-1", confirmed=False)
+        self.assertEqual(ctx.exception.code, "CONFIRMATION_REQUIRED")
+        stored = Payment.objects.get(pk=payment["id"])
+        self.assertEqual(stored.status, PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+
+    def test_confirmed_payment_debits_once_and_succeeds(self):
+        before = self._balance(CLIENT_20, ALFA_ACCOUNT)
+        payment = self._prepare()
+        result = services.confirm_payment(payment["id"], CLIENT_20, "key-2", confirmed=True)
+        self.assertEqual(result["status"], PaymentStatus.SUCCEEDED)
+        self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before - Decimal("450"))
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx + 1)
+
+    def test_repeated_confirmation_with_same_key_does_not_double_debit(self):
+        before = self._balance(CLIENT_20, ALFA_ACCOUNT)
+        payment = self._prepare()
+        services.confirm_payment(payment["id"], CLIENT_20, "key-3", confirmed=True)
+        replay = services.confirm_payment(payment["id"], CLIENT_20, "key-3", confirmed=True)
+        self.assertTrue(replay.get("replayed"))
+        self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before - Decimal("450"))
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx + 1)
+
+    def test_second_confirmation_with_other_key_is_rejected(self):
+        payment = self._prepare()
+        services.confirm_payment(payment["id"], CLIENT_20, "key-4", confirmed=True)
+        with self.assertRaises(ApiError) as ctx:
+            services.confirm_payment(payment["id"], CLIENT_20, "key-5", confirmed=True)
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx + 1)
+
+    def test_cancelled_draft_cannot_be_confirmed(self):
+        before = self._balance(CLIENT_20, ALFA_ACCOUNT)
+        payment = self._prepare()
+        services.cancel_payment(payment["id"], CLIENT_20)
+        with self.assertRaises(ApiError):
+            services.confirm_payment(payment["id"], CLIENT_20, "key-6", confirmed=True)
+        self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before)
+
+    def test_insufficient_funds_is_blocked(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare(amount="500", client_id=CLIENT_22, account=LOW_FUNDS_ACCOUNT, counterparty="CP-006")
+        self.assertEqual(ctx.exception.code, "INSUFFICIENT_FUNDS")
+
+    def test_unknown_counterparty_is_blocked(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare(counterparty="CP-999")
+        self.assertEqual(ctx.exception.code, "COUNTERPARTY_NOT_FOUND")
+
+    def test_limit_exceeded_is_blocked(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare(amount="10000.01")
+        self.assertEqual(ctx.exception.code, "LIMIT_EXCEEDED")
+
+    def test_invalid_amounts_are_rejected(self):
+        for raw in ("0", "-5", "abc", "1.234"):
+            with self.subTest(amount=raw), self.assertRaises(ApiError) as ctx:
+                self._prepare(amount=raw)
+            self.assertEqual(ctx.exception.code, "INVALID_AMOUNT")
+
+    def test_unsupported_currency_is_blocked(self):
+        with self.assertRaises(ApiError) as ctx:
+            services.prepare_payment(CLIENT_20, ALFA_ACCOUNT, "CP-001", "450", "USD")
+        self.assertEqual(ctx.exception.code, "UNSUPPORTED_CURRENCY")
+
+    def test_invalid_account_is_blocked(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare(account="BY00XXXX00000000000000000000")
+        self.assertEqual(ctx.exception.code, "INVALID_ACCOUNT")
+
+    def test_bank_timeout_is_reported_as_failure_not_success(self):
+        before = self._balance(CLIENT_20, ALFA_ACCOUNT)
+        payment = self._prepare()
+        with override_settings(MOCK_BANK_MODE="timeout"):
+            result = services.confirm_payment(payment["id"], CLIENT_20, "key-t", confirmed=True)
+        self.assertEqual(result["status"], PaymentStatus.FAILED)
+        self.assertEqual(result["error_code"], "BANK_TIMEOUT")
+        self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+
+    def test_bank_rejection_is_reported_as_failure(self):
+        payment = self._prepare()
+        with override_settings(MOCK_BANK_MODE="reject"):
+            result = services.confirm_payment(payment["id"], CLIENT_20, "key-r", confirmed=True)
+        self.assertEqual(result["status"], PaymentStatus.FAILED)
+        self.assertEqual(result["error_code"], "PAYMENT_REJECTED")
+
+    def test_malformed_bank_response_is_reported_as_failure(self):
+        payment = self._prepare()
+        with override_settings(MOCK_BANK_MODE="malformed"):
+            result = services.confirm_payment(payment["id"], CLIENT_20, "key-m", confirmed=True)
+        self.assertEqual(result["status"], PaymentStatus.FAILED)
+        self.assertEqual(result["error_code"], "BANK_MALFORMED_RESPONSE")
+
+    def test_audit_trail_records_preparation_and_execution(self):
+        payment = self._prepare()
+        services.confirm_payment(payment["id"], CLIENT_20, "key-a", confirmed=True)
+        events = [e["event"] for e in services.payment_audit(payment["id"], CLIENT_20)]
+        self.assertIn("PAYMENT_PREPARED", events)
+        self.assertIn("CONFIRMED_PROCESSING", events)
+        self.assertIn("BANK_SUCCEEDED", events)

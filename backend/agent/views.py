@@ -1,0 +1,44 @@
+from common.http import ApiError, api, json_body, ok, query_int, require_int, require_str
+from banking.services import get_client
+
+from . import orchestrator
+from .models import ChatSession
+
+
+def _session_payload(session):
+    return {
+        "session_id": session.id,
+        "client_id": session.client_id,
+        "last_counterparty_id": session.last_counterparty_id,
+        "last_payment_id": session.last_payment_id,
+        "last_error_code": session.last_error_code,
+        "last_error_message": session.last_error_message,
+    }
+
+
+def _get_session(session_id, client_id):
+    try:
+        return ChatSession.objects.get(id=session_id, client_id=client_id)
+    except ChatSession.DoesNotExist:
+        raise ApiError("SESSION_NOT_FOUND", "Сессия не найдена.", 404)
+
+
+@api(["POST"])
+def chat(request):
+    data = json_body(request)
+    client_id = require_int(data, "client_id")
+    message = require_str(data, "message", max_length=1000)
+    get_client(client_id)
+    session_id = data.get("session_id")
+    if session_id:
+        session = _get_session(str(session_id), client_id)
+    else:
+        session = ChatSession.objects.create(client_id=client_id)
+    reply = orchestrator.process_message(session, message)
+    session.save()
+    return ok({"session": _session_payload(session), "reply": reply})
+
+
+@api(["GET"])
+def session_detail(request, session_id):
+    return ok(_session_payload(_get_session(session_id, query_int(request, "client_id"))))

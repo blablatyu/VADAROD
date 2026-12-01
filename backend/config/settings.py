@@ -1,0 +1,60 @@
+import os
+from decimal import Decimal
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _env_file(path):
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip())
+
+
+_env_file(BASE_DIR / ".env")
+
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key")
+DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
+
+INSTALLED_APPS = [
+    "django.contrib.contenttypes",
+    "django.contrib.staticfiles",
+    "banking",
+    "payments",
+    "agent",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.middleware.common.CommonMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+TEMPLATES = []
+WSGI_APPLICATION = "config.wsgi.application"
+
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": BASE_DIR / "db.sqlite3",
+    }
+}
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+LANGUAGE_CODE = "ru"
+TIME_ZONE = "Europe/Minsk"
+USE_I18N = True
+USE_TZ = True
+STATIC_URL = "static/"
+
+DEMO_CURRENCY = os.environ.get("DEMO_CURRENCY", "BYN")
+PAYMENT_LIMIT = Decimal(os.environ.get("PAYMENT_LIMIT", "10000"))
+MOCK_BANK_MODE = os.environ.get("MOCK_BANK_MODE", "ok")
+DEMO_SEED_PATH = BASE_DIR / "data" / "demo_seed.json"
+DEMO_TODAY = os.environ.get("DEMO_TODAY", "2026-11-24")
+LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "none")

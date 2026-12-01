@@ -1,0 +1,62 @@
+import type {
+  Account,
+  ChatResponse,
+  Client,
+  Payment,
+} from "./types";
+
+export class ApiError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      ...init,
+      headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    });
+  } catch {
+    throw new ApiError("NETWORK_ERROR", "Нет связи с сервером. Результат операции неизвестен — проверьте историю платежей.");
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const err = data?.error ?? { code: "HTTP_" + response.status, message: "Ошибка сервера" };
+    throw new ApiError(err.code, err.message);
+  }
+  return data as T;
+}
+
+export const api = {
+  clients: () => request<{ clients: Client[] }>("/v1/clients"),
+  accounts: (clientId: number) =>
+    request<{ accounts: Account[] }>(`/v1/accounts?client_id=${clientId}`),
+  payments: (clientId: number) =>
+    request<{ payments: Payment[] }>(`/v1/payments?client_id=${clientId}`),
+  payment: (clientId: number, id: string) =>
+    request<Payment>(`/v1/payments/${id}?client_id=${clientId}`),
+  confirm: (clientId: number, id: string, idempotencyKey: string) =>
+    request<Payment>(`/v1/payments/${id}/confirm`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ client_id: clientId, confirmed: true }),
+    }),
+  cancel: (clientId: number, id: string) =>
+    request<Payment>(`/v1/payments/${id}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ client_id: clientId }),
+    }),
+  chat: (clientId: number, message: string, sessionId?: string) =>
+    request<ChatResponse>("/v1/chat", {
+      method: "POST",
+      body: JSON.stringify({ client_id: clientId, message, session_id: sessionId }),
+    }),
+};
+
+export function newIdempotencyKey(): string {
+  return `idem_${crypto.randomUUID().replace(/-/g, "")}`;
+}

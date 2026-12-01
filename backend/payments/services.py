@@ -1,0 +1,252 @@
+"""Бизнес-правила платежей. Деньги — только Decimal. Списание возможно только через confirm_payment."""
+
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from banking import gateway, services as banking
+from banking.gateway import BankError
+from banking.models import Account, BankTransaction, Counterparty
+from common.http import ApiError, money
+
+from .models import ALLOWED_TRANSITIONS, AuditEvent, Payment, PaymentStatus
+
+ACTIVE_STATUSES = [PaymentStatus.AWAITING_CONFIRMATION, PaymentStatus.PROCESSING, PaymentStatus.SUCCEEDED]
+
+
+def audit(client_id, event, payment=None, **detail):
+    AuditEvent.objects.create(client_id=client_id, payment=payment, event=event, detail=detail)
+
+
+def transition(payment, new_status):
+    if new_status not in ALLOWED_TRANSITIONS[PaymentStatus(payment.status)]:
+        raise ApiError(
+            "INVALID_STATE_TRANSITION",
+            f"Переход {payment.status} → {new_status} недопустим.",
+            409,
+        )
+    payment.status = new_status
+
+
+def parse_amount(raw):
+    try:
+        value = Decimal(str(raw).replace(",", ".").replace(" ", ""))
+    except (InvalidOperation, ValueError):
+        raise ApiError("INVALID_AMOUNT", "Сумма должна быть числом.", 400)
+    if not value.is_finite() or value <= 0:
+        raise ApiError("INVALID_AMOUNT", "Сумма должна быть больше нуля.", 400)
+    if value != value.quantize(Decimal("0.01")):
+        raise ApiError("INVALID_AMOUNT", "Сумма не может содержать больше двух знаков после запятой.", 400)
+    return value
+
+
+def _check(code, level, message):
+    return {"code": code, "level": level, "message": message}
+
+
+def validate_payment(client_id, account_iban, counterparty_id, amount_raw, currency, recipient_iban=None, purpose=""):
+    """Проверяет черновик на сервере. Ничего не сохраняет и не списывает.
+
+    Возвращает (checks, context). Если есть level == 'error', платёж создавать нельзя.
+    """
+    checks = []
+    client = banking.get_client(client_id)
+
+    try:
+        amount = parse_amount(amount_raw)
+    except ApiError as exc:
+        return [_check(exc.code, "error", exc.message)], {}
+    checks.append(_check("AMOUNT_OK", "ok", f"Сумма {money(amount)} {currency} корректна."))
+
+    if currency != settings.DEMO_CURRENCY:
+        checks.append(_check("UNSUPPORTED_CURRENCY", "error", f"Валюта {currency} не поддерживается. Доступна {settings.DEMO_CURRENCY}."))
+    if amount > settings.PAYMENT_LIMIT:
+        checks.append(_check("LIMIT_EXCEEDED", "error", f"Сумма превышает лимит демо-платежа {money(settings.PAYMENT_LIMIT)} {settings.DEMO_CURRENCY}."))
+
+    account = Account.objects.filter(iban=account_iban, client=client).first()
+    if account is None:
+        checks.append(_check("INVALID_ACCOUNT", "error", "Счёт не найден среди счетов клиента."))
+    elif account.balance is None:
+        checks.append(_check("ACCOUNT_UNAVAILABLE", "error", "По счёту нет данных об остатке. Проверьте счёт."))
+    else:
+        if account.balance < amount:
+            shortfall = amount - account.balance
+            checks.append(_check("INSUFFICIENT_FUNDS", "error", f"Недостаточно средств: остаток {money(account.balance)}, не хватает {money(shortfall)} {settings.DEMO_CURRENCY}."))
+        else:
+            checks.append(_check("BALANCE_OK", "ok", f"Остаток {money(account.balance)} {settings.DEMO_CURRENCY} покрывает платёж."))
+        if account.note:
+            checks.append(_check("ACCOUNT_NOTE", "warn", account.note))
+
+    counterparty = Counterparty.objects.prefetch_related("accounts").filter(id=counterparty_id).first()
+    recipient = None
+    if counterparty is None:
+        checks.append(_check("COUNTERPARTY_NOT_FOUND", "error", "Получатель не найден в справочнике. Реквизиты не подставлены."))
+    else:
+        if not client.counterparties.filter(id=counterparty.id).exists():
+            checks.append(_check("COUNTERPARTY_NOT_LINKED", "error", f"{counterparty.name} не привязан к клиенту."))
+        cp_ifaces = [a.iban for a in counterparty.accounts.all()]
+        if recipient_iban is None and len(cp_ifaces) > 1:
+            checks.append(_check("RECIPIENT_ACCOUNT_REQUIRED", "error", "У получателя несколько счетов. Уточните, на какой перевести."))
+        elif recipient_iban is not None and recipient_iban not in cp_ifaces:
+            checks.append(_check("COUNTERPARTY_ACCOUNT_MISMATCH", "error", "Указанный счёт не относится к этому получателю."))
+        else:
+            recipient_iban = recipient_iban or cp_ifaces[0]
+            checks.append(_check("RECIPIENT_OK", "ok", f"Получатель {counterparty.name}, УНП {counterparty.unp}."))
+            recipient = {"name": counterparty.name, "unp": counterparty.unp, "iban": recipient_iban}
+
+        since = timezone.now() - timedelta(days=7)
+        dup = Payment.objects.filter(
+            client=client, counterparty=counterparty, amount=amount, status__in=ACTIVE_STATUSES, created_at__gte=since
+        ).exists() or BankTransaction.objects.filter(
+            client=client, counterparty_name=counterparty.name, amount=amount
+        ).exists()
+        if dup:
+            checks.append(_check("DUPLICATE_WARNING", "warn", f"Похожий платёж {money(amount)} {settings.DEMO_CURRENCY} этому получателю уже есть. Проверьте, что это не дубль."))
+
+    ctx = {
+        "amount": amount,
+        "account": account,
+        "counterparty": counterparty,
+        "recipient": recipient,
+        "purpose": purpose,
+    }
+    return checks, ctx
+
+
+def _payment_dict(p, checks=None):
+    data = {
+        "id": p.id,
+        "status": p.status,
+        "status_label": PaymentStatus(p.status).label,
+        "client_id": p.client_id,
+        "account_iban": p.account_iban,
+        "counterparty_id": p.counterparty_id,
+        "recipient_name": p.recipient_name,
+        "recipient_unp": p.recipient_unp,
+        "recipient_iban": p.recipient_iban,
+        "amount": money(p.amount),
+        "currency": p.currency,
+        "purpose": p.purpose,
+        "bank_reference": p.bank_reference,
+        "error_code": p.error_code,
+        "error_message": p.error_message,
+        "created_at": p.created_at.isoformat(),
+        "updated_at": p.updated_at.isoformat(),
+        "simulated": True,
+    }
+    if checks is not None:
+        data["checks"] = checks
+    return data
+
+
+def prepare_payment(client_id, account_iban, counterparty_id, amount_raw, currency, recipient_iban=None, purpose=""):
+    """Создаёт черновик и переводит его в AWAITING_CONFIRMATION. Деньги не списывает."""
+    currency = (currency or settings.DEMO_CURRENCY).upper()
+    checks, ctx = validate_payment(client_id, account_iban, counterparty_id, amount_raw, currency, recipient_iban, purpose)
+    errors = [c for c in checks if c["level"] == "error"]
+    if errors:
+        first = errors[0]
+        raise ApiError(first["code"], first["message"], 422)
+
+    with transaction.atomic():
+        payment = Payment(
+            client_id=client_id,
+            account_iban=account_iban,
+            counterparty=ctx["counterparty"],
+            recipient_name=ctx["recipient"]["name"],
+            recipient_unp=ctx["recipient"]["unp"],
+            recipient_iban=ctx["recipient"]["iban"],
+            amount=ctx["amount"],
+            currency=currency,
+            purpose=purpose or "",
+            status=PaymentStatus.DRAFT,
+        )
+        payment.save()
+        audit(client_id, "PAYMENT_PREPARED", payment, amount=money(payment.amount), counterparty_id=counterparty_id)
+        transition(payment, PaymentStatus.AWAITING_CONFIRMATION)
+        payment.save(update_fields=["status", "updated_at"])
+        audit(client_id, "AWAITING_CONFIRMATION", payment)
+    return _payment_dict(payment, checks)
+
+
+def confirm_payment(payment_id, client_id, idempotency_key, confirmed):
+    """Исполняет платёж только после явного подтверждения и с уникальным ключом идемпотентности."""
+    if confirmed is not True:
+        raise ApiError("CONFIRMATION_REQUIRED", "Платёж не исполнен: нужно явное подтверждение пользователя.", 400)
+    if not idempotency_key or len(idempotency_key) > 80:
+        raise ApiError("IDEMPOTENCY_KEY_REQUIRED", "Нужен заголовок Idempotency-Key.", 400)
+
+    with transaction.atomic():
+        payment = _get_payment(payment_id, client_id, lock=True)
+
+        if payment.idempotency_key == idempotency_key:
+            audit(client_id, "CONFIRM_REPLAYED", payment, idempotency_key=idempotency_key)
+            return _payment_dict(payment) | {"replayed": True}
+
+        if payment.status != PaymentStatus.AWAITING_CONFIRMATION:
+            raise ApiError(
+                "PAYMENT_ALREADY_CONFIRMED" if payment.idempotency_key else "INVALID_STATE_TRANSITION",
+                f"Платёж в статусе «{PaymentStatus(payment.status).label}», повторное подтверждение невозможно.",
+                409,
+            )
+        if Payment.objects.filter(idempotency_key=idempotency_key).exists():
+            raise ApiError("IDEMPOTENCY_KEY_REUSED", "Ключ идемпотентности уже использован.", 409)
+
+        payment.idempotency_key = idempotency_key
+        transition(payment, PaymentStatus.PROCESSING)
+        payment.save(update_fields=["status", "idempotency_key", "updated_at"])
+        audit(client_id, "CONFIRMED_PROCESSING", payment)
+
+        try:
+            result = gateway.execute_transfer(payment)
+            if not result.get("bank_reference") or result.get("status") != "Исполнен":
+                raise gateway.BankMalformed()
+            transition(payment, PaymentStatus.SUCCEEDED)
+            payment.bank_reference = result["bank_reference"]
+            audit(client_id, "BANK_SUCCEEDED", payment, bank_reference=payment.bank_reference)
+        except BankError as exc:
+            transition(payment, PaymentStatus.FAILED)
+            payment.error_code = exc.code
+            payment.error_message = exc.message
+            audit(client_id, "BANK_FAILED", payment, error_code=exc.code)
+        payment.save()
+        return _payment_dict(payment) | {"replayed": False}
+
+
+def cancel_payment(payment_id, client_id):
+    with transaction.atomic():
+        payment = _get_payment(payment_id, client_id, lock=True)
+        transition(payment, PaymentStatus.CANCELLED)
+        payment.save(update_fields=["status", "updated_at"])
+        audit(client_id, "PAYMENT_CANCELLED", payment)
+    return _payment_dict(payment)
+
+
+def _get_payment(payment_id, client_id, lock=False):
+    qs = Payment.objects.filter(id=payment_id, client_id=client_id)
+    if lock:
+        qs = qs.select_for_update()
+    payment = qs.first()
+    if payment is None:
+        raise ApiError("PAYMENT_NOT_FOUND", "Платёж не найден.", 404)
+    return payment
+
+
+def get_payment(payment_id, client_id):
+    return _payment_dict(_get_payment(payment_id, client_id))
+
+
+def list_payments(client_id, limit=50):
+    banking.get_client(client_id)
+    return [_payment_dict(p) for p in Payment.objects.filter(client_id=client_id)[:limit]]
+
+
+def payment_audit(payment_id, client_id):
+    _get_payment(payment_id, client_id)
+    return [
+        {"event": e.event, "detail": e.detail, "created_at": e.created_at.isoformat()}
+        for e in AuditEvent.objects.filter(payment_id=payment_id)
+    ]

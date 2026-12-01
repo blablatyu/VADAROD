@@ -1,0 +1,82 @@
+export type Client = { id: number; name: string };
+
+export type Account = {
+  iban: string;
+  client_id: number;
+  balance: string | null;
+  note: string;
+  simulated: boolean;
+};
+
+export type PaymentStatus =
+  | "DRAFT"
+  | "AWAITING_CONFIRMATION"
+  | "PROCESSING"
+  | "SUCCEEDED"
+  | "FAILED"
+  | "CANCELLED";
+
+export type Check = {
+  code: string;
+  level: "ok" | "warn" | "error" | "info";
+  message: string;
+};
+
+export type Payment = {
+  id: string;
+  status: PaymentStatus;
+  status_label: string;
+  client_id: number;
+  account_iban: string;
+  counterparty_id: string;
+  recipient_name: string;
+  recipient_unp: string;
+  recipient_iban: string;
+  amount: string;
+  currency: string;
+  purpose: string;
+  bank_reference: string;
+  error_code: string;
+  error_message: string;
+  created_at: string;
+  updated_at: string;
+  simulated: boolean;
+  checks?: Check[];
+};
+
+export type Step = {
+  tool: string;
+  title: string;
+  params: Record<string, unknown>;
+  request_id: string;
+  http_status: number;
+  status: "ok" | "error";
+  result?: unknown;
+  error_code?: string;
+  error?: string;
+  simulated: boolean;
+};
+
+export type ChatSession = {
+  session_id: string;
+  client_id: number;
+  last_counterparty_id: string;
+  last_payment_id: string;
+  last_error_code: string;
+  last_error_message: string;
+};
+
+export type ChatReply = {
+  reply: string;
+  steps: Step[];
+  draft: Payment | null;
+  clarification: boolean;
+  error: string | null;
+  suggestions: string[];
+  mode: string;
+  llm_configured: boolean;
+};
+
+export type ChatResponse = { session: ChatSession; reply: ChatReply };
+
+export type ApiErrorBody = { error: { code: string; message: string } };
