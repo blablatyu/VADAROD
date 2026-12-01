@@ -1,7 +1,9 @@
 from common.http import ApiError, api, json_body, ok, query_int, require_int, require_str
 from banking.services import get_client
 
-from . import orchestrator, receipts
+from django.http import HttpResponse
+
+from . import orchestrator, receipts, speech
 from .models import ChatSession
 
 
@@ -55,3 +57,11 @@ def session_detail(request, session_id):
         ChatSession.objects.filter(id=session_id, client_id=client_id).delete()
         return ok({"cleared": True})
     return ok(_session_payload(_get_session(session_id, client_id)))
+
+
+@api(["POST"])
+def speak(request):
+    text = require_str(json_body(request), "text", max_length=4000)
+    response = HttpResponse(speech.synthesize(text), content_type="audio/wav")
+    response["Cache-Control"] = "no-store"
+    return response

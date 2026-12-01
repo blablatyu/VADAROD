@@ -148,6 +148,10 @@ def parse(text):
         result["days"] = int(days.group(1))
     elif "неделю" in low or "недел" in low:
         result["days"] = 7
+    elif re.search(r"\b(?:год|12 месяцев)\b", low):
+        result["days"] = 365
+    elif re.search(r"\b(?:месяц|30 суток)\b", low):
+        result["days"] = 30
 
     if re.search(r"\bконтакты\b|\bсписок получателей\b|\bкому (?:могу |можно )?перевести\b", low):
         result["intent"] = "CONTACTS"

@@ -1,6 +1,9 @@
 
 from common.http import ApiError, money
 from django.conf import settings
+from django.db import transaction
+from decimal import Decimal
+import re
 
 from .models import Account, BankTransaction, Client, Counterparty
 
@@ -76,6 +79,18 @@ def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=N
 
 def latest_payment_date(client_id):
     return BankTransaction.objects.filter(client_id=client_id).exclude(payment_id="").values_list("date", flat=True).first()
+
+
+@transaction.atomic
+def set_demo_balance(client_id, iban, value):
+    if not re.fullmatch(r"[0-9]{1,16}(?:[.,][0-9]{1,2})?", value):
+        raise ApiError("INVALID_BALANCE", "Введите неотрицательный остаток с точностью до двух знаков.", 400)
+    account = Account.objects.select_for_update().filter(client_id=client_id, iban=iban).first()
+    if account is None:
+        raise ApiError("ACCOUNT_NOT_FOUND", "Счёт не найден.", 404)
+    account.balance = Decimal(value.replace(",", "."))
+    account.save(update_fields=["balance"])
+    return account_dict(account)
 
 
 def _demo_phone(counterparty_id):
