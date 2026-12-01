@@ -122,6 +122,10 @@ class SpeechStatusTests(SimpleTestCase):
             "available": False, "engine": None, "label": "", "speaker": "",
         })
 
+    def test_ascii_model_path_is_passed_to_torch_unchanged(self):
+        path = r"C:\models\v5_6_ru.pt"
+        self.assertEqual(speech._torch_path(path), path)
+
 
 class AgentFlowTests(TestCase):
     def setUp(self):
