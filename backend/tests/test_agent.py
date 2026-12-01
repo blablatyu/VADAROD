@@ -125,6 +125,29 @@ class AgentFlowTests(TestCase):
         self.assertEqual(draft["recipient_name"], "ООО Альфа")
         self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
 
+    def test_mobile_amount_variants_update_pending_payment_without_losing_recipient(self):
+        self._say("Подготовь документ на перевод ООО Альфа")
+        for text, amount in (("300р", "300.00"), ("600п", "600.00"), ("500р", "500.00"), ("500,50BYN", "500.50")):
+            with self.subTest(text=text):
+                reply = self._say(text)
+                self.assertIn(f"{amount} BYN", reply["reply"])
+                self.assertIn("назначение", reply["reply"])
+                self.assertIsNone(reply["draft"])
+        before = self._balance()
+        draft = self._say("за канцтовары")["draft"]
+        self.assertEqual(draft["recipient_name"], "ООО Альфа")
+        self.assertEqual(draft["amount"], "500.50")
+        self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(self._balance(), before)
+
+    def test_explicit_foreign_currency_keeps_payment_open_for_byn_correction(self):
+        self._say("Подготовь документ на перевод ООО Альфа")
+        for text in ("300₽", "300USD"):
+            reply = self._say(text)
+            self.assertEqual(reply["error"], "UNSUPPORTED_CURRENCY")
+            self.assertIsNone(reply["draft"])
+        self.assertIn("300.00 BYN", self._say("300р")["reply"])
+
     def test_greeting_gets_friendly_reply(self):
         reply = self._say("привет")
         self.assertIn("Здравствуйте", reply["reply"])

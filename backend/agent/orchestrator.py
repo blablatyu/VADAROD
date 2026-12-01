@@ -303,11 +303,17 @@ def handle_prepare(session, intent, steps, counterparty=None):
         intent["_awaiting"] = "recipient" if not _transaction_query(intent) else "amount"
         if not (_transaction_query(intent) or (intent["uses_previous_counterparty"] and session.last_counterparty_id)):
             return _reply("Укажите получателя и сумму платежа, например «ООО Альфа 450 BYN».", steps, clarification=True)
-        return _reply("Уточните сумму платежа, например: «Подготовь платёж ООО Альфа на 450 BYN».", steps, clarification=True)
+        return _reply("Введите только сумму, например «300», «300р» или «300,50 BYN». Получателя я запомнил.", steps, clarification=True)
     try:
-        parse_amount(intent["amount"])
+        parsed_amount = parse_amount(intent["amount"])
     except ApiError as exc:
+        intent["_awaiting"] = "amount"
         return _reply(exc.message, steps, clarification=True, error=exc.code)
+    currency = intent["currency"] or settings.DEMO_CURRENCY
+    if currency != settings.DEMO_CURRENCY:
+        intent.update(amount=None, currency=None, _awaiting="amount")
+        return _reply(f"Демо-переводы доступны в {settings.DEMO_CURRENCY}. Введите сумму в этой валюте.", steps,
+                      clarification=True, error="UNSUPPORTED_CURRENCY")
     cps, err, queried = ([counterparty], None, True) if counterparty else _find_cp(session, intent, steps)
     if err:
         return _reply(err, steps, error=err)
@@ -325,9 +331,9 @@ def handle_prepare(session, intent, steps, counterparty=None):
     intent["counterparty_id"] = cp["id"]
     if not intent["purpose"]:
         intent["_awaiting"] = "purpose"
-        return _reply("Укажите назначение платежа, например «за канцтовары».", steps, clarification=True)
+        return _reply(f"Сумма — {money(parsed_amount)} {currency}. Укажите назначение платежа, например «за канцтовары».",
+                      steps, clarification=True)
     amount = intent["amount"]
-    currency = intent["currency"] or settings.DEMO_CURRENCY
 
     s = run_tool("get_accounts", {"client_id": session.client_id}, "Получаю счета клиента")
     steps.append(s)
@@ -487,6 +493,12 @@ def _continue_request(text, intent, pending):
     if intent["intent"] == "FIND_COUNTERPARTY" and re.search(r"найди|реквизит|покажи|кто", parser._norm(text)):
         return intent
     extra = {key: value for key, value in intent.items() if key != "intent" and value}
+    if pending.get("_awaiting") in {"amount", "purpose"} and intent["intent"] == "UNKNOWN" and not extra.get("amount"):
+        mistyped_amount = re.fullmatch(r"([0-9]+(?:[.,][0-9]{1,2})?)\s*п", parser._norm(text))
+        if mistyped_amount:
+            return {**pending, "amount": mistyped_amount[1].replace(",", ".")}
+        if pending["_awaiting"] == "amount" or re.match(r"^[-−]?\d", text.strip()):
+            return {**pending, "amount": None}
     if pending.get("_awaiting") == "purpose" and intent["intent"] in {"UNKNOWN", "FOLLOW_UP"} and not any(
         extra.get(key) for key in ("amount", "counterparty_query", "counterparty_id", "recipient_iban", "purpose")
     ):
