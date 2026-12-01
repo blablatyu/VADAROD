@@ -20,8 +20,10 @@ NAME_RE = re.compile(
     re.IGNORECASE,
 )
 QUOTED_RE = re.compile(r"[«\"']([A-Za-zА-Яа-яЁё0-9][^»\"']{1,40})[»\"']")
+MONEY_SUFFIX = r"BYN|RUB|USD|EUR|PLN|CNY|GBP|₽|€|\$|бел\.?\s*руб\w*|руб\w*|[рp]"
 AMOUNT_RE = re.compile(
-    r"(?<![\w.])([-−]?(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d+))(?:[.,](\d+))?(?![\w])\s*(BYN|бел\.?\s*руб\w*|руб\w*)?",
+    rf"(?<![\w.,])([-−]?(?:\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+|\d+))(?:[.,](\d+))?"
+    rf"(?:\s*({MONEY_SUFFIX})(?!\w)|(?!\w|[.,]\d))",
     re.IGNORECASE,
 )
 
@@ -66,7 +68,7 @@ def _amount(text):
         return None
     with_currency = [m for m in candidates if m.group(3)]
     m = with_currency[0] if with_currency else candidates[0]
-    whole = re.sub(r"[ \u00a0]", "", m.group(1)).replace("−", "-")
+    whole = re.sub(r"\s", "", m.group(1)).replace("−", "-")
     frac = m.group(2) or ""
     try:
         value = Decimal(f"{whole}.{frac}" if frac else whole)
@@ -93,6 +95,7 @@ def _bare_name(text):
     """
     head = re.split(r"\sза\s", text, maxsplit=1, flags=re.IGNORECASE)[0]
     head = IBAN_RE.sub(" ", PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", head)))
+    head = AMOUNT_RE.sub(" ", head)
     head = re.sub(r"\d+(?:[.,]\d+)?", " ", head)
     tokens = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]{2,}", head)
     keep = [w for w in tokens if _norm(w) not in STOPWORDS]
@@ -135,11 +138,15 @@ def parse(text):
     phone = PHONE_RE.search(t)
     if phone:
         result["counterparty_query"] = "+375" + re.sub(r"\D", "", phone.group())[-9:]
-    currency = re.search(r"\b(BYN|RUB|USD|EUR|PLN|CNY|GBP)\b", t, re.IGNORECASE)
+    currency = re.search(r"(?<![^\W\d_])(BYN|RUB|USD|EUR|PLN|CNY|GBP)(?!\w)", t, re.IGNORECASE)
     if currency:
         result["currency"] = currency.group(1).upper()
     elif re.search(r"₽|российск\w*\s+руб", low):
         result["currency"] = "RUB"
+    elif "$" in t:
+        result["currency"] = "USD"
+    elif "€" in t:
+        result["currency"] = "EUR"
     elif re.search(r"\bбел(?:орусск\w*)?\.?\s*руб", low):
         result["currency"] = "BYN"
     result["purpose"] = _purpose(t)
