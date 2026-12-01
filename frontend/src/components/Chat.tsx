@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { startVoiceInput, getRecognitionCtor } from "../voice";
 import type { ChatReply, Payment, Step } from "../types";
@@ -24,8 +24,14 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const nextId = useRef(1);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const recRef = useRef<ReturnType<typeof startVoiceInput>>(null);
   const voiceSupported = getRecognitionCtor() !== null;
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [messages.length, pending]);
 
   async function send(text: string) {
     const message = text.trim();
@@ -97,7 +103,8 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
 
   return (
     <div className="chat">
-      <div className="bubble bubble-assistant">{WELCOME}</div>
+      <div className="chat-scroll" ref={scrollRef}>
+        <div className="bubble bubble-assistant">{WELCOME}</div>
       {messages.map((m) =>
         m.role === "user" ? (
           <div key={m.id} className="bubble bubble-user">
@@ -123,6 +130,7 @@ export function Chat({ clientId, onPaymentChanged }: Props) {
         ),
       )}
       {pending && <div className="bubble bubble-assistant typing">Агент выполняет шаги…</div>}
+      </div>
 
       <form
         className="composer"
