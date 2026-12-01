@@ -288,6 +288,11 @@ svg { width: 1.25rem; height: 1.25rem; display: block; flex-shrink: 0; }
 .phone-chrome { display: none; }
 .voice-setting { display: grid; gap: 5px; margin-top: 10px; font-size: .79rem; color: var(--muted); }
 .voice-setting select { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); font: inherit; }
+.voice-setup { margin-top: 8px; font-size: .76rem; color: var(--muted); }
+.voice-setup summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.voice-setup p { margin: 0; padding-top: 7px; line-height: 1.45; }
+.voice-setup ol { display: grid; gap: 5px; margin: 7px 0 0; padding-left: 18px; }
+.voice-setup code { display: inline-block; max-width: 100%; padding: 2px 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); font-size: .72rem; overflow-wrap: anywhere; }
 .demo-balance summary { cursor: pointer; color: var(--accent); font-size: .82rem; }
 .demo-balance label { display: grid; gap: 4px; min-width: 0; }
 .demo-balance input { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); }

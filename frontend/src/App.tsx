@@ -182,6 +182,27 @@ export function App() {
             {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
           </select>
         </label>
+        <details className="voice-setup">
+          <summary>{speechStatus?.available ? "Нейроголос подключён" : "Как включить нейроголос"}</summary>
+          <p>
+            {speechStatus?.available
+              ? `${speechStatus.label}: синтез работает локально, без сети. Ударения и «ё» расставляются автоматически.`
+              : "Сейчас используется голос браузера. Мужской нейроголос Silero v5 включается за три шага."}
+          </p>
+          {!speechStatus?.available && (
+            <ol>
+              <li><code>pip install -r backend/requirements-voice.txt</code></li>
+              <li><code>python backend/manage.py setup_voice</code></li>
+              <li>Перезапустить backend и обновить страницу.</li>
+            </ol>
+          )}
+          <p>
+            Модель занимает около 140 МБ и скачивается один раз. Голос выбирается в{" "}
+            <code>backend/.env</code> параметром <code>VOICE_SILERO_SPEAKER</code>{" "}
+            (<code>aidar</code>, <code>eugene</code>), отключить серверный синтез можно через{" "}
+            <code>VOICE_PROVIDER=browser</code>.
+          </p>
+        </details>
         <div className="voice-setting voice-speed-setting">
           <div className="voice-speed-label"><span>Скорость голоса</span><output>{voiceSpeedLabel}</output></div>
           <div className="voice-speed">
