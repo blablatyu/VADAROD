@@ -3,6 +3,7 @@
 Ответ формируется только из результатов инструментов (API/сервисов). Модель не объявляет успех сама.
 """
 
+import re
 from decimal import Decimal
 
 from django.conf import settings
@@ -20,11 +21,19 @@ SUGGESTIONS = [
     "Подготовь платёж ООО Альфа на 450 BYN за канцтовары",
 ]
 
+GREETING_TEXT = (
+    "Здравствуйте! Я демо-помощник бизнес-банка. Могу показать остатки и операции, "
+    "найти контрагента, подготовить платёж и объяснить его статус. "
+    "Платёж исполняется только после вашего подтверждения в интерфейсе."
+)
+
 HELP_TEXT = (
     "Я помогаю с банковскими задачами в демо-режиме: остатки, операции, поиск контрагентов, "
     "подготовка платежей и статус. Платёж я только готовлю: исполнить его можно после вашего подтверждения. "
     "Ничего не отправляю в банк без вашего подтверждения."
 )
+
+LEGAL_FORMS = {"ооо", "оао", "зао", "пао", "руп", "уп", "одо", "ип"}
 
 
 def _reply(text, steps=None, draft=None, clarification=False, error=None):
@@ -89,23 +98,50 @@ def handle_transactions(session, intent, steps):
     return _reply(text, steps)
 
 
+def _retry_query(query):
+    """Из «ооо альфа банк» оставляет самое информативное слово — «альфа».
+
+    Нужно, когда свободная формулировка не совпала с названием целиком.
+    """
+    tokens = re.findall(r"[A-Za-zА-Яа-яЁё\-]{3,}", query or "")
+    tokens = [
+        w for w in tokens
+        if parser._norm(w) not in parser.STOPWORDS and parser._norm(w) not in LEGAL_FORMS
+    ]
+    return max(tokens, key=len) if tokens else None
+
+
 def _find_cp(session, intent, steps):
     query = intent["counterparty_id"] or intent["counterparty_query"]
     if not query and intent["uses_previous_counterparty"] and session.last_counterparty_id:
         query = session.last_counterparty_id
     if not query:
-        return None, None
+        return None, None, False
     step = run_tool("get_counterparties", {"client_id": session.client_id, "query": query}, "Ищу получателя в справочнике")
     steps.append(step)
     if not _ok(step):
-        return None, step["error"]
-    return step["result"]["counterparties"], None
+        return None, step["error"], True
+    cps = step["result"]["counterparties"]
+    if not cps:
+        alt = _retry_query(query)
+        if alt and parser._norm(alt) != parser._norm(query):
+            retry = run_tool(
+                "get_counterparties",
+                {"client_id": session.client_id, "query": alt},
+                "Уточняю поиск получателя",
+            )
+            steps.append(retry)
+            if _ok(retry) and retry["result"]["counterparties"]:
+                cps = retry["result"]["counterparties"]
+    return cps, None, True
 
 
 def handle_find(session, intent, steps):
-    cps, err = _find_cp(session, intent, steps)
+    cps, err, queried = _find_cp(session, intent, steps)
     if err:
         return _reply(err, steps, error=err)
+    if not queried:
+        return _reply("Кого искать? Назовите контрагента или его УНП.", steps, clarification=True)
     if not cps:
         return _reply("Такого контрагента нет в справочнике. Реквизиты не подставляю, уточните название или УНП.", steps, clarification=True)
     if len(cps) > 1:
@@ -125,11 +161,13 @@ def handle_find(session, intent, steps):
 def handle_prepare(session, intent, steps):
     if intent["amount"] is None:
         return _reply("Уточните сумму платежа, например: «Подготовь платёж ООО Альфа на 450 BYN».", steps, clarification=True)
-    cps, err = _find_cp(session, intent, steps)
+    cps, err, queried = _find_cp(session, intent, steps)
     if err:
         return _reply(err, steps, error=err)
+    if not queried:
+        return _reply("Кому перевести? Назовите получателя, например: «Альфа» или CP-001.", steps, clarification=True)
     if not cps:
-        return _reply("Кому перевести? Получатель не указан или не найден в справочнике. Реквизиты не подставляю.", steps, clarification=True)
+        return _reply("Кому перевести? Получатель не найден в справочнике. Реквизиты не подставляю.", steps, clarification=True)
     if len(cps) > 1:
         names = "\n".join(f"• {c['id']} {c['name']}" for c in cps)
         return _reply(f"Уточните получателя:\n{names}", steps, clarification=True)
@@ -232,6 +270,8 @@ def process_message(session: ChatSession, text: str):
     intent = parser.parse(text)
     kind = intent["intent"]
     steps = []
+    if kind == "GREETING":
+        return _reply(GREETING_TEXT)
     if kind == "HELP":
         return _reply(HELP_TEXT)
     if kind == "UNKNOWN":
