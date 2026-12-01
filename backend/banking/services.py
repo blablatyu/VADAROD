@@ -120,6 +120,25 @@ def _contact_name(value):
     return re.sub(r"^(?:ооо|оао|зао|ип|руп|уп|одо)\s+", "", value).strip(' «»"')
 
 
+def recipient_accounts(counterparty, client_id):
+    return counterparty.accounts.filter(Q(owner__isnull=True) | Q(owner_id=client_id))
+
+
+def add_demo_contact_account(client_id, contact_id, iban):
+    from .models import CounterpartyAccount
+    if not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
+        raise ApiError("INVALID_CONTACT", "Введите белорусский демо-IBAN из 28 символов.")
+    contact = get_client(client_id).counterparties.filter(pk=contact_id).first()
+    if contact is None:
+        raise ApiError("CONTACT_NOT_FOUND", "Контакт не найден в справочнике профиля.", 404)
+    try:
+        with transaction.atomic():
+            if not recipient_accounts(contact, client_id).filter(iban=iban).exists():
+                CounterpartyAccount.objects.get_or_create(counterparty=contact, owner_id=client_id, iban=iban)
+    except IntegrityError as exc:
+        raise ApiError("CONTACT_EXISTS", "Этот IBAN уже принадлежит другой записи.", 409) from exc
+
+
 def search_counterparties(client_id, query=""):
     client = get_client(client_id)
     linked_ids = set(client.counterparties.values_list("id", flat=True))
@@ -140,7 +159,7 @@ def search_counterparties(client_id, query=""):
             "id": c.id,
             "name": c.name,
             "unp": c.unp,
-            "accounts": [a.iban for a in c.accounts.all()],
+            "accounts": [a.iban for a in recipient_accounts(c, client_id)],
             "linked": c.id in linked_ids,
             "demo_phone": _demo_phone(c.id) if c.id in linked_ids else "",
             "bank": "ОАО «СБЕР БАНК» Г.МИНСК",

@@ -86,6 +86,7 @@ export type ChatSession = {
 };
 
 export type ChatReply = {
+  contact_form?: { name: string };
   reply: string;
   steps: Step[];
   draft: Payment | null;
@@ -95,6 +96,9 @@ export type ChatReply = {
   mode: string;
   llm_configured: boolean;
 };
+
+export type Contact = { id: string; name: string; unp: string; accounts: string[]; linked: boolean };
+export type ContactFields = { name: string; unp: string; iban: string };
 
 export type ChatResponse = { session: ChatSession; reply: ChatReply };
 
