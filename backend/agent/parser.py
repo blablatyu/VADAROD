@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 CP_ID_RE = re.compile(r"CP-\d{3}", re.IGNORECASE)
 PAY_ID_RE = re.compile(r"pay_[0-9a-f]{16}", re.IGNORECASE)
 IBAN_RE = re.compile(r"\bBY\d{2}[A-Z0-9]{24}\b", re.IGNORECASE)
+PHONE_RE = re.compile(r"(?<!\d)(?:\+375|375|8[ -]?0)[ ()-]*\d{2}[ ()-]*\d{3}[ -]*\d{2}[ -]*\d{2}(?!\d)")
 
 LEGAL_FORMS = r"ООО|ОАО|ЗАО|ПАО|РУП|УП|ОДО|ИП"
 # «ООО Альфа», «ооо «Альфа»», «РУП Минскэнерго». Одно слово после организационной формы,
@@ -34,6 +35,7 @@ STOPWORDS = {
     "посмотри", "проверь", "проверить", "узнай", "скажи",
     # банковские сущности
     "платеж", "платежа", "платежей", "платежи", "перевода", "реквизиты", "реквизит",
+    "документ", "документа", "поручение", "черновик", "номеру", "номер", "телефон", "телефона",
     "счет", "счета", "счетов", "карту", "карта", "деньги", "денег", "сумму", "сумма",
     "баланс", "остаток", "остатки", "операции", "операций", "транзакции", "транзакций",
     "историю", "история", "выписку", "выписка", "статус", "статуса", "договор",
@@ -56,6 +58,7 @@ def _norm(text):
 
 
 def _amount(text):
+    text = PHONE_RE.sub(" ", text)
     cleaned = IBAN_RE.sub(" ", PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", text)))
     cleaned = re.sub(r"\bУНП\s*\d{9}\b", " ", cleaned, flags=re.IGNORECASE)
     candidates = list(AMOUNT_RE.finditer(cleaned))
@@ -129,6 +132,9 @@ def parse(text):
     if iban:
         result["recipient_iban"] = iban.group(0).upper()
     result["amount"] = _amount(t)
+    phone = PHONE_RE.search(t)
+    if phone:
+        result["counterparty_query"] = "+375" + re.sub(r"\D", "", phone.group())[-9:]
     currency = re.search(r"\b(BYN|RUB|USD|EUR|PLN|CNY|GBP)\b", t, re.IGNORECASE)
     if currency:
         result["currency"] = currency.group(1).upper()
@@ -143,7 +149,9 @@ def parse(text):
     elif "неделю" in low or "недел" in low:
         result["days"] = 7
 
-    if re.search(r"почему|причин", low) and re.search(
+    if re.search(r"\bконтакты\b|\bсписок получателей\b|\bкому (?:могу |можно )?перевести\b", low):
+        result["intent"] = "CONTACTS"
+    elif re.search(r"почему|причин", low) and re.search(
         r"отклон|отказ|ошиб|не прош|не исполн|не удал|заблок|лимит", low
     ):
         result["intent"] = "WHY_REJECTED"
@@ -180,7 +188,7 @@ def parse(text):
         low,
     ):
         result["intent"] = "TRANSACTIONS"
-    elif re.search(r"найди|найти|реквизит|контрагент|получател|кто такой", low) or name or cp:
+    elif re.search(r"найди|найти|реквизит|контрагент|получател|кто такой", low) or name or cp or phone:
         result["intent"] = "FIND_COUNTERPARTY"
     elif re.search(r"помощ|помоч|помог|поможет|умеешь|что можешь|кто ты|справк|help|команд", low):
         result["intent"] = "HELP"

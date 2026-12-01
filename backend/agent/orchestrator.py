@@ -17,6 +17,7 @@ from .models import ChatSession
 from .tools import run_tool
 
 SUGGESTIONS = [
+    "Что ты умеешь?",
     "Сколько денег на счетах?",
     "Найди последнюю операцию с ООО Альфа",
     "Оцени остаток через 14 дней",
@@ -297,6 +298,7 @@ def handle_find(session, intent, steps):
 
 def handle_prepare(session, intent, steps, counterparty=None):
     if intent["amount"] is None:
+        intent["_awaiting"] = "recipient" if not _transaction_query(intent) else "amount"
         if not (_transaction_query(intent) or (intent["uses_previous_counterparty"] and session.last_counterparty_id)):
             return _reply("Укажите получателя и сумму платежа, например «ООО Альфа 450 BYN».", steps, clarification=True)
         return _reply("Уточните сумму платежа, например: «Подготовь платёж ООО Альфа на 450 BYN».", steps, clarification=True)
@@ -308,14 +310,19 @@ def handle_prepare(session, intent, steps, counterparty=None):
     if err:
         return _reply(err, steps, error=err)
     if not queried:
-        return _reply("Кому перевести? Назовите получателя, например: «Альфа» или CP-001.", steps, clarification=True)
+        intent["_awaiting"] = "recipient"
+        return _reply("Кому перевести? Укажите имя, номер CP или демо-телефон. Список можно открыть запросом «Покажи контакты».", steps, clarification=True)
     if not cps:
+        intent["_awaiting"] = "recipient"
         return _reply("Кому перевести? Получатель не найден в справочнике. Реквизиты не подставляю.", steps, clarification=True)
     if len(cps) > 1:
+        intent["_awaiting"] = "recipient"
         names = "\n".join(f"• {c['id']} {c['name']}" for c in cps)
         return _reply(f"Уточните получателя:\n{names}", steps, clarification=True)
     cp = cps[0]
+    intent["counterparty_id"] = cp["id"]
     if not intent["purpose"]:
+        intent["_awaiting"] = "purpose"
         return _reply("Укажите назначение платежа, например «за канцтовары».", steps, clarification=True)
     amount = intent["amount"]
     currency = intent["currency"] or settings.DEMO_CURRENCY
@@ -361,6 +368,7 @@ def handle_prepare(session, intent, steps, counterparty=None):
         message = first["message"]
         needs_iban = first["code"] in {"RECIPIENT_ACCOUNT_REQUIRED", "COUNTERPARTY_ACCOUNT_MISMATCH"}
         if needs_iban:
+            intent["_awaiting"] = "iban"
             message += "\n" + "\n".join(cp["accounts"])
         return _reply(f"Черновик не создан. {message}", steps, error=first["code"], clarification=needs_iban)
 
@@ -420,7 +428,22 @@ def _dispatch(session, intent):
     if kind == "GREETING":
         return _reply(GREETING_TEXT)
     if kind == "HELP":
-        return _reply(HELP_TEXT)
+        return _reply(HELP_TEXT + "\n\nПокажу демо-контакты и подготовлю черновик по указанному демо-номеру телефона.")
+    if kind == "CONTACTS":
+        step = run_tool("get_counterparties", {"client_id": session.client_id}, "Открываю демо-контакты")
+        if not _ok(step):
+            return _reply(step["error"], [step])
+        contacts = [cp for cp in step["result"]["counterparties"] if cp["linked"]]
+        if not contacts:
+            return _reply("У этого профиля пока нет демо-контактов.", [step])
+        lines = [f"• {cp['name']} · {cp['demo_phone']}" for cp in contacts]
+        result = _reply("Демо-контакты\n\n" + "\n".join(lines), [step])
+        result["suggestions"] = [
+            cp["demo_phone"] if session.pending.get("intent") == "PREPARE_PAYMENT"
+            else f"Подготовь перевод на {cp['demo_phone']}"
+            for cp in contacts
+        ]
+        return result
     if kind == "UNKNOWN":
         return _reply("Не понял запрос. Попробуйте одну из подсказок или уточните задачу.", clarification=True)
     if kind == "DEAL_UNSUPPORTED":
@@ -462,6 +485,10 @@ def _continue_request(text, intent, pending):
     if intent["intent"] == "FIND_COUNTERPARTY" and re.search(r"найди|реквизит|покажи|кто", parser._norm(text)):
         return intent
     extra = {key: value for key, value in intent.items() if key != "intent" and value}
+    if pending.get("_awaiting") == "purpose" and intent["intent"] in {"UNKNOWN", "FOLLOW_UP"} and not any(
+        extra.get(key) for key in ("amount", "counterparty_query", "counterparty_id", "recipient_iban", "purpose")
+    ):
+        return {**pending, "purpose": text.removeprefix("за ").strip(" .!?")[:200]}
     if not extra.get("purpose") and pending["intent"] in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"}:
         extra["purpose"] = parser._purpose(" " + text) or pending["purpose"]
     if text.lower().startswith("за "):
@@ -477,6 +504,8 @@ def _continue_request(text, intent, pending):
             extra["counterparty_query"] = candidate
     if extra.get("counterparty_query"):
         extra["counterparty_id"] = None
+        if extra["counterparty_query"] != pending.get("counterparty_query"):
+            extra.setdefault("recipient_iban", None)
     return {**pending, **extra}
 
 
@@ -520,7 +549,8 @@ def _process_message(session: ChatSession, text: str):
 
     pending = session.pending
     mode = "demo-rules"
-    intent = parser.parse(text)
+    rules = parser.parse(text)
+    intent = rules
     recent = session.memory.get("turns", [])[-8:]
     if settings.LLM_PROVIDER == "ollama":
         try:
@@ -535,16 +565,23 @@ def _process_message(session: ChatSession, text: str):
         days = parser.parse(text)["days"]
         if days:
             intent = {**previous_period, "days": days}
+    if rules["intent"] in {"CONTACTS", "HELP"} or parser.PHONE_RE.search(text):
+        intent = rules
+    elif pending and rules["intent"] in {"UNKNOWN", "FIND_COUNTERPARTY"} and not re.search(
+        r"найди|реквизит|покажи|кто", normalized
+    ):
+        intent = rules
     intent = _continue_request(text, intent, pending)
     if intent["intent"] == "TRANSACTIONS":
         intent["latest_only"] = bool(re.search(r"последн(?:яя|юю|ий|его|ее)|крайнюю", normalized)) or intent.get("latest_only", False)
     result = _dispatch(session, intent)
-    if intent["intent"] in {"GREETING", "UNKNOWN", "HELP"} and mode == "local-llm":
+    if intent["intent"] in {"GREETING", "UNKNOWN"} and mode == "local-llm":
         try:
             result = _reply(llm.converse(text, recent))
         except llm.ModelUnavailable:
             mode = "llm-fallback"
-    _save_context(session, intent, result, keep_pending=intent["intent"] in {"EXPLAIN", "WHY_REJECTED"})
+    interrupted_payment = pending.get("intent") in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"} and intent["intent"] not in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"}
+    _save_context(session, intent, result, keep_pending=interrupted_payment or intent["intent"] in {"EXPLAIN", "WHY_REJECTED"})
     result["mode"] = mode
     return result
 
