@@ -276,11 +276,17 @@ svg { width: 1.25rem; height: 1.25rem; display: block; flex-shrink: 0; }
 .phone-chrome { display: none; }
 .voice-setting { display: grid; gap: 5px; margin-top: 10px; font-size: .79rem; color: var(--muted); }
 .voice-setting select { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); font: inherit; }
-.voice-speed-label { display: flex; justify-content: space-between; }
-.voice-speed-label output { color: var(--accent); font-variant-numeric: tabular-nums; }
+.voice-speed-setting { gap: 8px; padding: 10px 6px; border-radius: 14px; background: var(--bg); }
+.voice-speed-label { display: grid; justify-items: center; gap: 2px; }
+.voice-speed-label output { color: var(--text); font-size: 1.35rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .voice-speed { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .voice-speed input { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
-.voice-speed button { font-size: 1.15rem; }
+.voice-speed button { border-radius: 50%; width: 36px; height: 36px; font-size: 1.2rem; }
+.voice-speed-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.voice-speed-preset { display: grid; justify-items: stretch; align-content: start; gap: 3px; text-align: center; }
+.voice-speed-preset .chip { padding: 7px 2px; min-height: 32px; white-space: nowrap; color: var(--text); }
+.voice-speed-preset .chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.voice-speed-preset > span { font-size: .68rem; }
 .chat-suggestions summary { width: fit-content; padding: 6px 0; cursor: pointer; color: var(--accent); font-size: .79rem; }
 .chat-welcome .chat-suggestions summary { margin-inline: auto; }
 .chat-suggestions:not([open]) .suggestions-close, .chat-suggestions[open] .suggestions-open { display: none; }

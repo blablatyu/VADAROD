@@ -16,10 +16,13 @@ type Overview = {
 };
 
 const THEME_KEY = "sber-demo-theme";
-const VOICE_SPEED_LABELS = ["0.5x", "0.75x", "1,0x", "1,25x", "1,5x", "1,75x", "2,0x"];
+const VOICE_SPEED_PRESETS = [50, 75, 100, 125, 150, 175, 200];
 const MIN_VOICE_SPEED = 50;
-const VOICE_SPEED_STEP = 25;
-const MAX_VOICE_SPEED = MIN_VOICE_SPEED + VOICE_SPEED_STEP * (VOICE_SPEED_LABELS.length - 1);
+const MAX_VOICE_SPEED = 200;
+const VOICE_SPEED_BUTTON_STEP = 5;
+const NORMAL_VOICE_RATE = 1.08;
+const voiceSpeedFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const formatVoiceSpeed = (speed: number) => `${voiceSpeedFormat.format(speed / 100)}x`;
 const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: "home", label: "Главная", icon: "home" },
   { id: "history", label: "Операции", icon: "history" },
@@ -63,12 +66,12 @@ export function App() {
   const [voiceSpeed, setVoiceSpeed] = useState(() => {
     const saved = Number(localStorage.getItem("demo-assistant-voice-speed") ?? 100);
     if (!Number.isFinite(saved) || saved < MIN_VOICE_SPEED || saved > MAX_VOICE_SPEED) return 100;
-    return MIN_VOICE_SPEED + Math.round((saved - MIN_VOICE_SPEED) / VOICE_SPEED_STEP) * VOICE_SPEED_STEP;
+    return Math.round(saved);
   });
   useEffect(() => {
     localStorage.setItem("demo-assistant-voice-speed", String(voiceSpeed));
   }, [voiceSpeed]);
-  const voiceSpeedLabel = VOICE_SPEED_LABELS[(voiceSpeed - MIN_VOICE_SPEED) / VOICE_SPEED_STEP];
+  const voiceSpeedLabel = formatVoiceSpeed(voiceSpeed);
   const [voices, setVoices] = useState(localRussianVoices);
   useEffect(() => {
     const engine = window.speechSynthesis;
@@ -171,16 +174,26 @@ export function App() {
             {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
           </select>
         </label>
-        <div className="voice-setting">
+        <div className="voice-setting voice-speed-setting">
           <div className="voice-speed-label"><span>Скорость голоса</span><output>{voiceSpeedLabel}</output></div>
           <div className="voice-speed">
             <button type="button" className="icon-btn" aria-label="Замедлить голос" disabled={voiceSpeed === MIN_VOICE_SPEED}
-              onClick={() => setVoiceSpeed(speed => Math.max(MIN_VOICE_SPEED, speed - VOICE_SPEED_STEP))}>−</button>
-            <input type="range" min={MIN_VOICE_SPEED} max={MAX_VOICE_SPEED} step={VOICE_SPEED_STEP} value={voiceSpeed}
+              onClick={() => setVoiceSpeed(speed => Math.max(MIN_VOICE_SPEED, speed - VOICE_SPEED_BUTTON_STEP))}>−</button>
+            <input type="range" min={MIN_VOICE_SPEED} max={MAX_VOICE_SPEED} step={1} value={voiceSpeed}
               aria-label="Скорость голоса" aria-valuetext={voiceSpeedLabel}
               onChange={event => setVoiceSpeed(event.target.valueAsNumber)} />
             <button type="button" className="icon-btn" aria-label="Ускорить голос" disabled={voiceSpeed === MAX_VOICE_SPEED}
-              onClick={() => setVoiceSpeed(speed => Math.min(MAX_VOICE_SPEED, speed + VOICE_SPEED_STEP))}>+</button>
+              onClick={() => setVoiceSpeed(speed => Math.min(MAX_VOICE_SPEED, speed + VOICE_SPEED_BUTTON_STEP))}>+</button>
+          </div>
+          <div className="voice-speed-presets" role="group" aria-label="Быстрые скорости голоса">
+            {VOICE_SPEED_PRESETS.map(speed => (
+              <div className="voice-speed-preset" key={speed}>
+                <button type="button" className="chip" aria-pressed={voiceSpeed === speed}
+                  aria-label={speed === 100 ? "1x Normal" : formatVoiceSpeed(speed)}
+                  onClick={() => setVoiceSpeed(speed)}>{formatVoiceSpeed(speed)}</button>
+                {speed === 100 && <span aria-hidden="true">Normal</span>}
+              </div>
+            ))}
           </div>
         </div>
       </section>
@@ -283,7 +296,7 @@ export function App() {
                 <div className="screen chat-screen" hidden={tab !== "assistant"}>
                   {assistantEnabled
                     ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri}
-                        voiceRate={voiceSpeed / 100} onPaymentChanged={refresh} />
+                        voiceRate={voiceSpeed / 100 * NORMAL_VOICE_RATE} onPaymentChanged={refresh} />
                     : <div className="empty-state"><h1 className="page-title">Помощник выключен</h1>
                         <button className="btn btn-primary" type="button" onClick={toggleAssistant}>Включить помощника</button>
                       </div>}
