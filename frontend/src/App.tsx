@@ -20,7 +20,7 @@ const VOICE_SPEED_PRESETS = [50, 75, 100, 125, 150, 175, 200];
 const MIN_VOICE_SPEED = 50;
 const MAX_VOICE_SPEED = 200;
 const VOICE_SPEED_BUTTON_STEP = 5;
-const NORMAL_VOICE_RATE = 1.08;
+const NORMAL_VOICE_RATE = 1.62;
 const voiceSpeedFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const formatVoiceSpeed = (speed: number) => `${voiceSpeedFormat.format(speed / 100)}x`;
 const TABS: { id: Tab; label: string; icon: IconName }[] = [
@@ -170,7 +170,7 @@ export function App() {
               setVoiceUri(event.target.value);
               localStorage.setItem("demo-assistant-voice", event.target.value);
             }}>
-            <option value="">{voices.length ? "Системный русский" : "Нет локальных русских голосов"}</option>
+            <option value="">Дмитрий · нейроголос</option>
             {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
           </select>
         </label>
@@ -223,6 +223,9 @@ export function App() {
           {!clients.length && <p className="muted small">{error ?? "Загружаем профили…"}</p>}
         </div>
       </section>
+      {data && data.accounts.length > 0 && (
+        <DemoBalanceEditor key={data.clientId} clientId={data.clientId} accounts={data.accounts} refresh={refresh} />
+      )}
     </>
   );
 
@@ -316,6 +319,56 @@ export function App() {
         </div>
       </div>
     </div>
+  );
+}
+
+function DemoBalanceEditor({ clientId, accounts, refresh }: {
+  clientId: number;
+  accounts: Account[];
+  refresh: () => Promise<void>;
+}) {
+  const [iban, setIban] = useState(accounts[0].iban);
+  const [value, setValue] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const account = accounts.find(item => item.iban === iban);
+
+  return (
+    <details className="control-group demo-balance">
+      <summary>Настроить демо-баланс</summary>
+      <form className="voice-setting" onSubmit={async event => {
+        event.preventDefault();
+        if (saving || !value.trim() || !account) return;
+        setSaving(true);
+        setNotice("");
+        try {
+          await api.setDemoBalance(clientId, iban, value.trim());
+          await refresh();
+          setValue("");
+          setNotice("Демо-баланс обновлён.");
+        } catch (error) {
+          setNotice(error instanceof Error ? error.message : "Не удалось обновить демо-баланс.");
+        } finally {
+          setSaving(false);
+        }
+      }}>
+        <label>Счёт
+          <select value={iban} disabled={saving} onChange={event => {
+            setIban(event.target.value);
+            setValue("");
+            setNotice("");
+          }}>
+            {accounts.map(item => <option key={item.iban} value={item.iban}>{item.iban}</option>)}
+          </select>
+        </label>
+        <label>Новый остаток, {account?.currency ?? "BYN"}
+          <input value={value} inputMode="decimal" maxLength={20} disabled={saving}
+            placeholder={account?.balance ?? "0,00"} onChange={event => setValue(event.target.value)} />
+        </label>
+        <button type="submit" className="btn btn-primary" disabled={saving || !value.trim()}>Сохранить баланс</button>
+        {notice && <p role="status">{notice}</p>}
+      </form>
+    </details>
   );
 }
 

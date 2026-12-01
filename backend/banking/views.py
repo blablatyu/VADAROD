@@ -1,4 +1,4 @@
-from common.http import ApiError, api, ok, query_int
+from common.http import ApiError, api, json_body, ok, query_int, require_str
 
 from . import services
 
@@ -13,9 +13,12 @@ def accounts(request):
     return ok({"accounts": services.list_accounts(query_int(request, "client_id"))})
 
 
-@api(["GET"])
+@api(["GET", "PATCH"])
 def balance(request, iban):
-    return ok(services.get_balance(query_int(request, "client_id"), iban))
+    client_id = query_int(request, "client_id")
+    if request.method == "PATCH":
+        return ok(services.set_demo_balance(client_id, iban, require_str(json_body(request), "balance", max_length=20)))
+    return ok(services.get_balance(client_id, iban))
 
 
 @api(["GET"])

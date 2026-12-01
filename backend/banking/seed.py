@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -29,6 +29,31 @@ def append_demo_history():
                 client_id=row["client_id"], doc_no=row["doc_no"], defaults=_transaction_fields(row),
             )
             count += created
+    return count + _append_year_history()
+
+
+def _append_year_history():
+    anchor = date.fromisoformat(settings.DEMO_TODAY)
+    count = 0
+    for client in Client.objects.all():
+        names = list(client.counterparties.values_list("name", flat=True)) or ["ООО Сервис", "ООО Торг"]
+        account = client.accounts.filter(balance__isnull=False).first()
+        for month in range(12):
+            for index, (direction, purpose) in enumerate((
+                ("IN", "Оплата от покупателя"), ("OUT", "Закупка материалов"), ("OUT", "Обслуживание оборудования"),
+            )):
+                _, created = BankTransaction.objects.get_or_create(
+                    client=client, doc_no=f"DEMO-YEAR-{client.pk}-{month}-{index}",
+                    defaults={
+                        "account_iban": account.iban if account else "",
+                        "date": anchor - timedelta(days=14 + month * 31 + index * 3),
+                        "counterparty_name": names[(month + index) % len(names)],
+                        "amount": Decimal(12000 + (client.pk * 6217 + month * 3571 + index * 9973) % 320000) / 100,
+                        "direction": direction,
+                        "purpose": purpose,
+                    },
+                )
+                count += created
     return count
 
 
@@ -68,5 +93,7 @@ def load_seed(path=None):
                 doc_no=row["doc_no"],
                 **_transaction_fields(row),
             )
+        if path is None:
+            _append_year_history()
 
     return seed

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { startVoiceInput, getRecognitionCtor, localRussianVoices } from "../voice";
 import type { ChatReply, Payment, Step } from "../types";
@@ -45,6 +45,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
   const [speakReplies, setSpeakReplies] = useState(true);
   const [voiceStart, setVoiceStart] = useState(0);
   const [speaking, setSpeaking] = useState(false);
+  const playback = useRef<{ request: AbortController; audio?: HTMLAudioElement; url?: string } | null>(null);
   const voiceOpen = useRef(false);
   const receiptInput = useRef<HTMLInputElement>(null);
   const clearDialog = useRef<HTMLDialogElement>(null);
@@ -92,11 +93,21 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     if (prompt) setInput(prompt.text);
   }, [prompt]);
 
+  const stopSpeech = useCallback(() => {
+    const active = playback.current;
+    playback.current = null;
+    active?.request.abort();
+    active?.audio?.pause();
+    if (active?.url) URL.revokeObjectURL(active.url);
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
+  }, []);
+
   useEffect(() => () => {
     voiceOpen.current = false;
     recRef.current?.abort();
-    window.speechSynthesis?.cancel();
-  }, []);
+    stopSpeech();
+  }, [stopSpeech]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -104,12 +115,36 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion ? "instant" : "smooth" });
   }, [messages.length, pending]);
 
-  function speak(text: string) {
+  async function speak(text: string) {
+    stopSpeech();
+    setVoiceError(null);
+    setSpeaking(true);
+    const current: NonNullable<typeof playback.current> = { request: new AbortController() };
+    playback.current = current;
+    const finish = () => { if (playback.current === current) stopSpeech(); };
+    if (!voiceUri) {
+      try {
+        const wav = await api.speech(text.slice(0, 4000), current.request.signal);
+        if (playback.current !== current) return;
+        current.url = URL.createObjectURL(wav);
+        current.audio = new Audio(current.url);
+        current.audio.playbackRate = voiceRate;
+        current.audio.onended = finish;
+        current.audio.onerror = finish;
+        await current.audio.play();
+        return;
+      } catch {
+        if (playback.current !== current) return;
+        if (current.url) URL.revokeObjectURL(current.url);
+        current.url = undefined;
+      }
+    }
     const engine = window.speechSynthesis;
     const available = localRussianVoices();
     const voice = available.find(item => item.voiceURI === voiceUri) ?? available.find(item => item.default) ?? available[0];
     if (!voice) {
       setVoiceError("Локальный русский голос недоступен. Ответ показан субтитрами.");
+      finish();
       return;
     }
     engine.cancel();
@@ -118,8 +153,8 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     utterance.lang = voice.lang;
     utterance.rate = voiceRate;
     utterance.onstart = () => { if (voiceOpen.current) setSpeaking(true); };
-    utterance.onend = () => setSpeaking(false);
-    utterance.onerror = () => setSpeaking(false);
+    utterance.onend = finish;
+    utterance.onerror = finish;
     engine.speak(utterance);
   }
 
@@ -136,7 +171,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
       const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId);
       setSessionId(res.session.session_id);
       setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: res.reply }]);
-      if (voiceOpen.current && speakReplies) speak(res.reply.reply);
+      if (voiceOpen.current && speakReplies) void speak(res.reply.reply);
       if (res.reply.draft) onPaymentChanged();
     } catch (err) {
       if (err instanceof ApiError && err.code === "SESSION_NOT_FOUND") setSessionId(undefined);
@@ -169,7 +204,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
       recRef.current?.stop();
       return;
     }
-    window.speechSynthesis?.cancel();
+    stopSpeech();
     setSpeaking(false);
     setVoiceError(null);
     setListening(true);
@@ -197,7 +232,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     setListening(false);
     setSpeaking(false);
     recRef.current?.abort();
-    window.speechSynthesis?.cancel();
+    stopSpeech();
   }
 
   function updateDraft(payment: Payment) {
@@ -270,9 +305,12 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
           <span>{speaking ? "Озвучиваю ответ" : listening ? "Идёт запись" : voiceSupported ? "Нажмите, чтобы говорить" : "Распознавание голоса недоступно"}</span>
           <label><input type="checkbox" checked={speakReplies} onChange={(e) => {
             setSpeakReplies(e.target.checked);
-            if (!e.target.checked) { window.speechSynthesis?.cancel(); setSpeaking(false); }
+            if (!e.target.checked) stopSpeech();
           }} /> Озвучивать ответы</label>
-          {subtitle && <button className="chip" type="button" onClick={() => speak(subtitle.reply)}>Прослушать ответ</button>}
+          {subtitle && <button className="chip voice-playback" type="button"
+            onClick={() => speaking ? stopSpeech() : void speak(subtitle.reply)}>
+            {speaking ? "Остановить ответ" : "Прослушать ответ"}
+          </button>}
         </section>
       </>}
       <div className="chat-scroll" hidden={voiceMode} ref={scrollRef} role="log" aria-label="Диалог с помощником">

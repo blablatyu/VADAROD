@@ -84,6 +84,20 @@ class AgentFlowTests(TestCase):
         self.assertIn("Расходы: 18391.30", reply["reply"])
         self.assertNotIn("42830.00", reply["reply"])
 
+    def test_year_summary_and_month_follow_up(self):
+        year = self._say("Покажи сводку за год")["reply"]
+        self.assertIn("Крупнейшее списание", year)
+        self.assertIn("43 операций", year)
+        self.assertNotIn("43 операций", self._say("А за месяц?")["reply"])
+
+    def test_manual_balance_is_reflected_in_chat_and_respects_account_owner(self):
+        path = f"/api/v1/accounts/{ALFA_ACCOUNT}/balance"
+        result = self.client.patch(path + "?client_id=21", {"balance": "123,45"}, content_type="application/json")
+        self.assertEqual(result.status_code, 404)
+        result = self.client.patch(path + "?client_id=20", {"balance": "123,45"}, content_type="application/json")
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("123.45 BYN", self._say("Сколько денег на счетах?")["reply"])
+
     def test_follow_up_reuses_summary_after_reloading_session(self):
         self._say("Покажи сводку за последние 14 дней")
         follow_up = self._say("А за 7 дней?")

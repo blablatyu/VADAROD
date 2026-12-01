@@ -38,6 +38,18 @@ export const api = {
   clients: () => request<{ clients: Client[] }>("/v1/clients"),
   accounts: (clientId: number) =>
     request<{ accounts: Account[] }>(`/v1/accounts?client_id=${clientId}`),
+  setDemoBalance: (clientId: number, iban: string, balance: string) =>
+    request<Account>(`/v1/accounts/${encodeURIComponent(iban)}/balance?client_id=${clientId}`, {
+      method: "PATCH", body: JSON.stringify({ balance }),
+    }),
+  speech: async (text: string, signal: AbortSignal) => {
+    const response = await fetch("/api/v1/chat/speech", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }), signal,
+    });
+    if (!response.ok) throw new Error("Local speech unavailable");
+    return response.blob();
+  },
   payments: (clientId: number) =>
     request<{ payments: Payment[] }>(`/v1/payments?client_id=${clientId}`),
   payment: (clientId: number, id: string) =>

@@ -145,10 +145,12 @@ def handle_summary(session, intent, steps):
     incoming = sum(Decimal(row["amount"]) for row in rows if row["direction"] == "IN")
     outgoing = sum(Decimal(row["amount"]) for row in rows if row["direction"] == "OUT")
     currency = settings.DEMO_CURRENCY
+    largest = max((row for row in rows if row["direction"] == "OUT"), key=lambda row: Decimal(row["amount"]), default=None)
+    largest_line = f"\nКрупнейшее списание: {largest['counterparty']} · {largest['amount']} {currency} ({largest['date']})" if largest else ""
     return _reply(
         f"Сводка с {result['date_from']} по {result['date_to']} · {len(rows)} операций\n\n"
         f"Поступления: {money(incoming)} {currency}\nРасходы: {money(outgoing)} {currency}\n"
-        f"Разница: {money(incoming - outgoing)} {currency}\n\nПо истории исполненных операций демо-банка.",
+        f"Разница: {money(incoming - outgoing)} {currency}{largest_line}\n\nПо истории исполненных операций демо-банка.",
         steps,
     )
 
@@ -560,8 +562,10 @@ def _process_message(session: ChatSession, text: str):
             mode = "llm-fallback"
     if re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized):
         intent["intent"] = "SUMMARY"
+        if rules["days"] is not None:
+            intent["days"] = rules["days"]
     previous_period = session.memory.get("last_period_intent")
-    if previous_period and not pending and re.fullmatch(r"(?:а )?за (?:последние )?(?:\d+\s*(?:день|дня|дней)|неделю)", normalized):
+    if previous_period and not pending and re.fullmatch(r"(?:а )?за (?:последни[ей] )?(?:\d+\s*(?:день|дня|дней)|неделю|месяц|год|12 месяцев)", normalized):
         days = parser.parse(text)["days"]
         if days:
             intent = {**previous_period, "days": days}
