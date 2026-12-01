@@ -276,6 +276,11 @@ svg { width: 1.25rem; height: 1.25rem; display: block; flex-shrink: 0; }
 .phone-chrome { display: none; }
 .voice-setting { display: grid; gap: 5px; margin-top: 10px; font-size: .79rem; color: var(--muted); }
 .voice-setting select { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); font: inherit; }
+.voice-speed-label { display: flex; justify-content: space-between; }
+.voice-speed-label output { color: var(--accent); font-variant-numeric: tabular-nums; }
+.voice-speed { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.voice-speed input { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
+.voice-speed button { font-size: 1.15rem; }
 .chat-suggestions summary { width: fit-content; padding: 6px 0; cursor: pointer; color: var(--accent); font-size: .79rem; }
 .chat-welcome .chat-suggestions summary { margin-inline: auto; }
 .chat-suggestions:not([open]) .suggestions-close, .chat-suggestions[open] .suggestions-open { display: none; }

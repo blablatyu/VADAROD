@@ -56,6 +56,13 @@ export function App() {
   const [clientId, setClientId] = useState<number | null>(null);
   const [tab, setTab] = useState<Tab>("home");
   const [voiceUri, setVoiceUri] = useState(() => localStorage.getItem("demo-assistant-voice") ?? "");
+  const [voiceSpeed, setVoiceSpeed] = useState(() => {
+    const saved = Number(localStorage.getItem("demo-assistant-voice-speed") ?? 100);
+    return Number.isInteger(saved) && saved >= 50 && saved <= 200 ? saved : 100;
+  });
+  useEffect(() => {
+    localStorage.setItem("demo-assistant-voice-speed", String(voiceSpeed));
+  }, [voiceSpeed]);
   const [voices, setVoices] = useState(localRussianVoices);
   useEffect(() => {
     const engine = window.speechSynthesis;
@@ -158,6 +165,18 @@ export function App() {
             {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
           </select>
         </label>
+        <div className="voice-setting">
+          <div className="voice-speed-label"><span>Скорость голоса</span><output>{voiceSpeed}%</output></div>
+          <div className="voice-speed">
+            <button type="button" className="icon-btn" aria-label="Замедлить голос" disabled={voiceSpeed === 50}
+              onClick={() => setVoiceSpeed(speed => Math.max(50, speed - 10))}>−</button>
+            <input type="range" min={50} max={200} step={5} value={voiceSpeed}
+              aria-label="Скорость голоса" aria-valuetext={`${voiceSpeed}%`}
+              onChange={event => setVoiceSpeed(event.target.valueAsNumber)} />
+            <button type="button" className="icon-btn" aria-label="Ускорить голос" disabled={voiceSpeed === 200}
+              onClick={() => setVoiceSpeed(speed => Math.min(200, speed + 10))}>+</button>
+          </div>
+        </div>
       </section>
       <section className="control-group">
         <h2 className="control-label">Оформление</h2>
@@ -257,7 +276,8 @@ export function App() {
                 )}
                 <div className="screen chat-screen" hidden={tab !== "assistant"}>
                   {assistantEnabled
-                    ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri} onPaymentChanged={refresh} />
+                    ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri}
+                        voiceRate={voiceSpeed / 100} onPaymentChanged={refresh} />
                     : <div className="empty-state"><h1 className="page-title">Помощник выключен</h1>
                         <button className="btn btn-primary" type="button" onClick={toggleAssistant}>Включить помощника</button>
                       </div>}
