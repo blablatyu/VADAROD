@@ -61,4 +61,15 @@ LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "none")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:1.5b")
 LLM_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "30"))
 LLM_VISION_MODEL = os.environ.get("LLM_VISION_MODEL", "")
+
+# Локальный нейроголос. auto: Silero (если установлен torch и модель), затем Piper.
+VOICE_PROVIDER = os.environ.get("VOICE_PROVIDER", "auto")
+VOICE_SILERO_MODEL = os.environ.get("VOICE_SILERO_MODEL") or str(
+    BASE_DIR / "data" / "voices" / "v5_6_ru.pt"
+)
+VOICE_SILERO_SPEAKER = os.environ.get("VOICE_SILERO_SPEAKER") or "aidar"
+VOICE_SILERO_RATE = int(os.environ.get("VOICE_SILERO_RATE") or "48000")
+VOICE_SILERO_URL = os.environ.get("VOICE_SILERO_URL") or (
+    "https://models.silero.ai/models/tts/ru/v5_6_ru.pt"
+)
 PIPER_VOICE_PATH = os.environ.get("PIPER_VOICE_PATH", "")

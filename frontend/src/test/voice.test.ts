@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import {
+  cleanVoiceText,
+  getRecognitionCtor,
+  isMaleRussianVoice,
+  pickRussianVoice,
+  sortRussianVoices,
+  startVoiceInput,
+  voiceErrorMessage,
+} from "../voice";
+
+const voice = (name: string, voiceURI = name, isDefault = false) => ({
+  name, voiceURI, default: isDefault, localService: true, lang: "ru-RU",
+});
+
+describe("voice input helpers", () => {
+  it("cleans fillers that speech recognition adds", () => {
+    expect(cleanVoiceText("  ну, пожалуйста, переведи   альфа  ")).toBe("переведи альфа");
+    expect(cleanVoiceText("сколько денег на счетах, пожалуйста")).toBe("сколько денег на счетах");
+  });
+
+  it("prefers a male Russian voice", () => {
+    const voices = [voice("Microsoft Irina"), voice("Microsoft Dmitry"), voice("Google русский")];
+    expect(isMaleRussianVoice("Microsoft Dmitry")).toBe(true);
+    expect(isMaleRussianVoice("Microsoft Irina")).toBe(false);
+    expect(sortRussianVoices(voices).map(item => item.name)).toEqual([
+      "Microsoft Dmitry", "Google русский", "Microsoft Irina",
+    ]);
+    expect(pickRussianVoice(voices, "")?.name).toBe("Microsoft Dmitry");
+    expect(pickRussianVoice(voices, "Microsoft Irina")?.name).toBe("Microsoft Irina");
+  });
+
+  it("explains recognition errors in plain Russian", () => {
+    expect(voiceErrorMessage("not-allowed")).toContain("микрофон");
+    expect(voiceErrorMessage("no-speech")).toContain("Не услышал");
+    expect(voiceErrorMessage("aborted")).toBe("");
+    expect(voiceErrorMessage("weird")).toContain("weird");
+  });
+
+  it("reports unsupported recognition instead of throwing", () => {
+    expect(getRecognitionCtor()).toBeNull();
+    const messages: string[] = [];
+    const started = startVoiceInput({
+      onFinal: () => undefined,
+      onError: message => messages.push(message),
+      onEnd: () => undefined,
+    });
+    expect(started).toBeNull();
+    expect(messages.join(" ")).toContain("недоступен");
+  });
+});

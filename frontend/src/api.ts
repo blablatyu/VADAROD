@@ -4,6 +4,7 @@ import type {
   ChatResponse,
   Client,
   Payment,
+  SpeechStatus,
 } from "./types";
 
 export class ApiError extends Error {
@@ -50,6 +51,7 @@ export const api = {
     if (!response.ok) throw new Error("Local speech unavailable");
     return response.blob();
   },
+  speechStatus: () => request<SpeechStatus>("/v1/chat/speech/status"),
   payments: (clientId: number) =>
     request<{ payments: Payment[] }>(`/v1/payments?client_id=${clientId}`),
   payment: (clientId: number, id: string) =>

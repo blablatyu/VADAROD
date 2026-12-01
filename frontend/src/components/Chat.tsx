@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
-import { startVoiceInput, getRecognitionCtor, localRussianVoices } from "../voice";
+import { startVoiceInput, getRecognitionCtor, localRussianVoices, pickRussianVoice } from "../voice";
 import type { ChatReply, Payment, Step } from "../types";
 import { DraftCard } from "./DraftCard";
 import { Icon } from "./Icon";
@@ -14,6 +14,7 @@ type Props = {
   prompt?: { text: string };
   voiceUri: string;
   voiceRate: number;
+  serverVoiceAvailable: boolean;
   onPaymentChanged: () => void;
 };
 
@@ -33,7 +34,7 @@ function loadDialogue(key: string): { sessionId?: string; messages: Message[] } 
   return { messages: [] };
 }
 
-export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }: Props) {
+export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailable, onPaymentChanged }: Props) {
   const storageKey = `demo-assistant-dialogue-${clientId}`;
   const [saved] = useState(() => loadDialogue(storageKey));
   const [messages, setMessages] = useState<Message[]>(saved.messages);
@@ -43,13 +44,22 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
   const [listening, setListening] = useState(false);
   const [voiceMode, setVoiceMode] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(true);
+  const [handsFree, setHandsFree] = useState(() => localStorage.getItem("demo-assistant-hands-free") !== "0");
   const [voiceStart, setVoiceStart] = useState(0);
   const [speaking, setSpeaking] = useState(false);
   const [speechProgress, setSpeechProgress] = useState<number | null>(null);
   const [speechPreparing, setSpeechPreparing] = useState(false);
   const [revealedReply, setRevealedReply] = useState<number>();
+  const [interim, setInterim] = useState("");
+  const [lastVoiceText, setLastVoiceText] = useState("");
   const playback = useRef<{ request: AbortController; audio?: HTMLAudioElement; url?: string } | null>(null);
   const voiceOpen = useRef(false);
+  const listeningRef = useRef(false);
+  const speakingRef = useRef(false);
+  const serverDown = useRef(!serverVoiceAvailable);
+  const handsFreeRef = useRef(handsFree);
+  const resumeTimer = useRef<number | null>(null);
+  const startListeningRef = useRef<() => void>(() => undefined);
   const receiptInput = useRef<HTMLInputElement>(null);
   const clearDialog = useRef<HTMLDialogElement>(null);
   const clearing = useRef(false);
@@ -96,6 +106,25 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     if (prompt) setInput(prompt.text);
   }, [prompt]);
 
+  useEffect(() => {
+    handsFreeRef.current = handsFree;
+    localStorage.setItem("demo-assistant-hands-free", handsFree ? "1" : "0");
+  }, [handsFree]);
+
+  useEffect(() => {
+    if (serverVoiceAvailable) serverDown.current = false;
+  }, [serverVoiceAvailable]);
+
+  useEffect(() => { listeningRef.current = listening; }, [listening]);
+  useEffect(() => { speakingRef.current = speaking; }, [speaking]);
+
+  const clearResume = useCallback(() => {
+    if (resumeTimer.current !== null) {
+      window.clearTimeout(resumeTimer.current);
+      resumeTimer.current = null;
+    }
+  }, []);
+
   const stopSpeech = useCallback(() => {
     const active = playback.current;
     playback.current = null;
@@ -110,9 +139,10 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
 
   useEffect(() => () => {
     voiceOpen.current = false;
+    clearResume();
     recRef.current?.abort();
     stopSpeech();
-  }, [stopSpeech]);
+  }, [clearResume, stopSpeech]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -120,16 +150,32 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion ? "instant" : "smooth" });
   }, [messages.length, pending]);
 
-  async function speak(text: string) {
+  function scheduleResume() {
+    clearResume();
+    if (!voiceOpen.current || !handsFreeRef.current) return;
+    resumeTimer.current = window.setTimeout(() => {
+      resumeTimer.current = null;
+      if (!voiceOpen.current || !handsFreeRef.current) return;
+      if (sending.current || listeningRef.current || speakingRef.current) return;
+      startListeningRef.current();
+    }, 500);
+  }
+
+  async function speak(text: string, resumeAfter = false) {
     stopSpeech();
+    clearResume();
     setVoiceError(null);
     setSpeechProgress(null);
     setSpeechPreparing(true);
     setSpeaking(true);
     const current: NonNullable<typeof playback.current> = { request: new AbortController() };
     playback.current = current;
-    const finish = () => { if (playback.current === current) stopSpeech(); };
-    if (!voiceUri) {
+    const finish = () => {
+      if (playback.current !== current) return;
+      stopSpeech();
+      if (resumeAfter) scheduleResume();
+    };
+    if (!voiceUri && !serverDown.current) {
       try {
         const wav = await api.speech(text.slice(0, 4000), current.request.signal);
         if (playback.current !== current) return;
@@ -153,16 +199,17 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
         return;
       } catch {
         if (playback.current !== current) return;
+        serverDown.current = true;
         if (current.url) URL.revokeObjectURL(current.url);
         current.url = undefined;
       }
     }
     const engine = window.speechSynthesis;
     const available = localRussianVoices();
-    const voice = available.find(item => item.voiceURI === voiceUri) ?? available.find(item => item.default) ?? available[0];
+    const voice = pickRussianVoice(available, voiceUri);
     if (!voice) {
       setVoiceError("Локальный русский голос недоступен. Ответ показан субтитрами.");
-      finish();
+      if (playback.current === current) stopSpeech();
       return;
     }
     engine.cancel();
@@ -185,9 +232,11 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     const message = text.trim();
     if (!message || sending.current || clearDialog.current?.open) return;
     sending.current = true;
+    let replyText: string | null = null;
     const userId = nextId.current++;
     setMessages((m) => [...m, { id: userId, role: "user", text: message }]);
     setInput("");
+    if (voiceOpen.current) setLastVoiceText(message);
     setPending(true);
     setSpeechProgress(null);
     try {
@@ -195,7 +244,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
       const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId);
       setSessionId(res.session.session_id);
       setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: res.reply }]);
-      if (voiceOpen.current && speakReplies) void speak(res.reply.reply);
+      replyText = res.reply.reply;
       if (res.reply.draft) onPaymentChanged();
     } catch (err) {
       if (err instanceof ApiError && err.code === "SESSION_NOT_FOUND") setSessionId(undefined);
@@ -221,32 +270,58 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
       sending.current = false;
       setPending(false);
     }
+    if (voiceOpen.current) {
+      if (replyText && speakReplies) void speak(replyText, true);
+      else scheduleResume();
+    }
   }
+
+  function startListening() {
+    if (listeningRef.current || sending.current || !voiceOpen.current) return;
+    clearResume();
+    stopSpeech();
+    setInterim("");
+    setVoiceError(null);
+    listeningRef.current = true;
+    setListening(true);
+    const rec = startVoiceInput({
+      onStart: () => setListening(true),
+      onInterim: (text) => setInterim(text),
+      onFinal: (text) => {
+        listeningRef.current = false;
+        setListening(false);
+        setInterim("");
+        if (voiceOpen.current) void send(text);
+      },
+      onError: (message) => {
+        listeningRef.current = false;
+        setListening(false);
+        setInterim("");
+        if (message) setVoiceError(message);
+      },
+      onEnd: () => {
+        listeningRef.current = false;
+        setListening(false);
+        setInterim("");
+      },
+    });
+    recRef.current = rec;
+    if (!rec) {
+      listeningRef.current = false;
+      setListening(false);
+    }
+  }
+
+  useEffect(() => { startListeningRef.current = startListening; });
 
   function toggleVoice() {
     if (listening) {
       recRef.current?.stop();
       return;
     }
-    stopSpeech();
-    setSpeaking(false);
+    setLastVoiceText("");
     setVoiceError(null);
-    setListening(true);
-    try { recRef.current = startVoiceInput(
-      (text) => {
-        setListening(false);
-        if (voiceOpen.current) void send(text);
-      },
-      (msg) => {
-        setListening(false);
-        setVoiceError(msg);
-      },
-      () => setListening(false),
-    ); } catch {
-      recRef.current = null;
-      setVoiceError("Микрофон не запустился. Проверьте разрешение браузера.");
-    }
-    if (!recRef.current) setListening(false);
+    startListening();
   }
 
   function closeVoice() {
@@ -254,8 +329,11 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     setVoiceMode(false);
     setVoiceError(null);
     setListening(false);
-    setSpeaking(false);
+    setInterim("");
+    setLastVoiceText("");
+    listeningRef.current = false;
     recRef.current?.abort();
+    clearResume();
     stopSpeech();
   }
 
@@ -319,14 +397,20 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
       {voiceMode && <>
         <div className="voice-caption">
           <div className={`voice-light ${listening || speaking || pending ? "is-active" : ""}`} aria-hidden="true" />
-          <div className="voice-subtitles">
-            {subtitle && lastReply && !pending ? (
-              <button type="button" className="voice-subtitle-reveal" aria-label="Показать ответ целиком"
-                onClick={() => setRevealedReply(lastReply.id)}>
-                <ProgressiveSubtitle key={lastReply.id} text={subtitle.reply} full={revealedReply === lastReply.id}
-                  progress={speechProgress} preparing={speechPreparing} rate={voiceRate} />
-              </button>
-            ) : <span role="status">{pending ? "Готовлю ответ…" : listening ? "Слушаю…" : "Задайте вопрос голосом или текстом"}</span>}
+          <div className="voice-subtitles" tabIndex={0}>
+            {pending
+              ? (lastVoiceText ? `Вы: ${lastVoiceText}` : "Готовлю ответ…")
+              : listening
+                ? (interim ? `Слышу: ${interim}` : "Слушаю…")
+                : subtitle && lastReply
+                  ? (
+                    <button type="button" className="voice-subtitle-reveal" aria-label="Показать ответ целиком"
+                      onClick={() => setRevealedReply(lastReply.id)}>
+                      <ProgressiveSubtitle key={lastReply.id} text={subtitle.reply} full={revealedReply === lastReply.id}
+                        progress={speechProgress} preparing={speechPreparing} rate={voiceRate} />
+                    </button>
+                  )
+                  : speaking ? "Озвучиваю ответ" : "Задайте вопрос голосом или текстом"}
           </div>
           {subtitle?.draft && <button className="chip" type="button" onClick={closeVoice}>Открыть черновик в чате</button>}
         </div>
@@ -340,6 +424,8 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
             setSpeakReplies(e.target.checked);
             if (!e.target.checked) stopSpeech();
           }} /> Озвучивать ответы</label>
+          <label><input type="checkbox" checked={handsFree} onChange={(e) => setHandsFree(e.target.checked)} />
+            Слушать после ответа</label>
           {subtitle && <button className="chip voice-playback" type="button"
             onClick={() => speaking ? stopSpeech() : void speak(subtitle.reply)}>
             {speaking ? "Остановить ответ" : "Прослушать ответ"}
