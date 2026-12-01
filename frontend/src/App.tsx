@@ -16,6 +16,10 @@ type Overview = {
 };
 
 const THEME_KEY = "sber-demo-theme";
+const VOICE_SPEED_LABELS = ["0.5x", "0.75x", "1,0x", "1,25x", "1,5x", "1,75x", "2,0x"];
+const MIN_VOICE_SPEED = 50;
+const VOICE_SPEED_STEP = 25;
+const MAX_VOICE_SPEED = MIN_VOICE_SPEED + VOICE_SPEED_STEP * (VOICE_SPEED_LABELS.length - 1);
 const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: "home", label: "Главная", icon: "home" },
   { id: "history", label: "Операции", icon: "history" },
@@ -58,11 +62,13 @@ export function App() {
   const [voiceUri, setVoiceUri] = useState(() => localStorage.getItem("demo-assistant-voice") ?? "");
   const [voiceSpeed, setVoiceSpeed] = useState(() => {
     const saved = Number(localStorage.getItem("demo-assistant-voice-speed") ?? 100);
-    return Number.isInteger(saved) && saved >= 50 && saved <= 200 ? saved : 100;
+    if (!Number.isFinite(saved) || saved < MIN_VOICE_SPEED || saved > MAX_VOICE_SPEED) return 100;
+    return MIN_VOICE_SPEED + Math.round((saved - MIN_VOICE_SPEED) / VOICE_SPEED_STEP) * VOICE_SPEED_STEP;
   });
   useEffect(() => {
     localStorage.setItem("demo-assistant-voice-speed", String(voiceSpeed));
   }, [voiceSpeed]);
+  const voiceSpeedLabel = VOICE_SPEED_LABELS[(voiceSpeed - MIN_VOICE_SPEED) / VOICE_SPEED_STEP];
   const [voices, setVoices] = useState(localRussianVoices);
   useEffect(() => {
     const engine = window.speechSynthesis;
@@ -166,15 +172,15 @@ export function App() {
           </select>
         </label>
         <div className="voice-setting">
-          <div className="voice-speed-label"><span>Скорость голоса</span><output>{voiceSpeed}%</output></div>
+          <div className="voice-speed-label"><span>Скорость голоса</span><output>{voiceSpeedLabel}</output></div>
           <div className="voice-speed">
-            <button type="button" className="icon-btn" aria-label="Замедлить голос" disabled={voiceSpeed === 50}
-              onClick={() => setVoiceSpeed(speed => Math.max(50, speed - 10))}>−</button>
-            <input type="range" min={50} max={200} step={5} value={voiceSpeed}
-              aria-label="Скорость голоса" aria-valuetext={`${voiceSpeed}%`}
+            <button type="button" className="icon-btn" aria-label="Замедлить голос" disabled={voiceSpeed === MIN_VOICE_SPEED}
+              onClick={() => setVoiceSpeed(speed => Math.max(MIN_VOICE_SPEED, speed - VOICE_SPEED_STEP))}>−</button>
+            <input type="range" min={MIN_VOICE_SPEED} max={MAX_VOICE_SPEED} step={VOICE_SPEED_STEP} value={voiceSpeed}
+              aria-label="Скорость голоса" aria-valuetext={voiceSpeedLabel}
               onChange={event => setVoiceSpeed(event.target.valueAsNumber)} />
-            <button type="button" className="icon-btn" aria-label="Ускорить голос" disabled={voiceSpeed === 200}
-              onClick={() => setVoiceSpeed(speed => Math.min(200, speed + 10))}>+</button>
+            <button type="button" className="icon-btn" aria-label="Ускорить голос" disabled={voiceSpeed === MAX_VOICE_SPEED}
+              onClick={() => setVoiceSpeed(speed => Math.min(MAX_VOICE_SPEED, speed + VOICE_SPEED_STEP))}>+</button>
           </div>
         </div>
       </section>
