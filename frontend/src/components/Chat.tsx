@@ -47,6 +47,10 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
   const [speaking, setSpeaking] = useState(false);
   const voiceOpen = useRef(false);
   const receiptInput = useRef<HTMLInputElement>(null);
+  const clearDialog = useRef<HTMLDialogElement>(null);
+  const clearing = useRef(false);
+  const [clearPending, setClearPending] = useState(false);
+  const [clearError, setClearError] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const nextId = useRef((saved.messages[saved.messages.length - 1]?.id ?? 0) + 1);
   const sending = useRef(false);
@@ -103,7 +107,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
 
   async function send(text: string, receipt?: File) {
     const message = text.trim();
-    if (!message || sending.current) return;
+    if (!message || sending.current || clearDialog.current?.open) return;
     sending.current = true;
     const userId = nextId.current++;
     setMessages((m) => [...m, { id: userId, role: "user", text: message }]);
@@ -189,6 +193,25 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
     onPaymentChanged();
   }
 
+  async function clearHistory() {
+    if (clearing.current) return;
+    clearing.current = true;
+    setClearPending(true);
+    setClearError("");
+    try {
+      if (sessionId) await api.clearChat(clientId, sessionId);
+      setMessages([]);
+      setSessionId(undefined);
+      setInput("");
+      clearDialog.current?.close();
+    } catch (error) {
+      setClearError(error instanceof ApiError ? error.message : "Не удалось очистить историю. Попробуйте ещё раз.");
+    } finally {
+      clearing.current = false;
+      setClearPending(false);
+    }
+  }
+
   return (
     <div className={`chat ${voiceMode ? "voice-mode" : ""}`}>
       <div className="section-head chat-heading">
@@ -196,7 +219,23 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }
         {voiceMode && <button className="icon-btn" type="button" onClick={closeVoice} aria-label="Закрыть голосовой режим"><Icon name="close" /></button>}
         {lastReply?.role === "assistant" && lastReply.reply.mode === "local-llm" &&
           <span className="badge-sim">Локальная модель</span>}
+        {!voiceMode && <button className="icon-btn clear-chat-button" type="button" disabled={pending || !messages.length}
+          aria-label="Очистить историю чата" title="Очистить историю чата"
+          onClick={() => { setClearError(""); clearDialog.current?.showModal(); }}>
+          <Icon name="trash" />
+        </button>}
       </div>
+      <dialog className="settings-dialog clear-chat-dialog" ref={clearDialog} aria-labelledby="clear-chat-title"
+        onCancel={event => { if (clearing.current) event.preventDefault(); }}>
+        <h2 id="clear-chat-title">Уверены ли Вы, что хотите очистить историю чата?</h2>
+        {clearError && <p className="check check-error" role="alert">{clearError}</p>}
+        <div className="draft-actions">
+          <button type="button" className="btn btn-ghost" autoFocus disabled={clearPending}
+            onClick={() => clearDialog.current?.close()}>Нет</button>
+          <button type="button" className="btn btn-primary" disabled={clearPending}
+            onClick={() => void clearHistory()}>Да</button>
+        </div>
+      </dialog>
       {voiceMode && <>
         <div className="voice-caption" role="status" aria-live="polite">
           <div className={`voice-light ${listening || speaking || pending ? "is-active" : ""}`} aria-hidden="true" />

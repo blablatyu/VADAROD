@@ -48,6 +48,10 @@ def receipt(request):
     return ok({"session": _session_payload(session), "reply": orchestrator.process_receipt(session, fields)})
 
 
-@api(["GET"])
+@api(["GET", "DELETE"])
 def session_detail(request, session_id):
-    return ok(_session_payload(_get_session(session_id, query_int(request, "client_id"))))
+    client_id = query_int(request, "client_id")
+    if request.method == "DELETE":
+        ChatSession.objects.filter(id=session_id, client_id=client_id).delete()
+        return ok({"cleared": True})
+    return ok(_session_payload(_get_session(session_id, client_id)))
