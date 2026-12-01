@@ -62,9 +62,10 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def plan(text, pending, last_counterparty_id):
+def plan(text, pending, last_counterparty_id, history=None):
     content = _chat(settings.LLM_MODEL, INSTRUCTIONS, json.dumps({
         "message": text, "pending": pending, "last_counterparty_id": last_counterparty_id,
+        "recent_dialogue": history or [],
     }, ensure_ascii=False), schema=SCHEMA)
     try:
         return _validate(json.loads(content))
@@ -104,13 +105,14 @@ def _chat(model, instructions, text, schema=None, image=None, temperature=0):
         raise ModelUnavailable from exc
 
 
-def converse(text):
+def converse(text, history=None):
     return _chat(
         settings.LLM_MODEL,
         "Вы русскоязычный помощник демо-банка. Ответьте естественно в 1–3 коротких предложениях. "
         "При двусмысленности задайте один конкретный вопрос. Для банковского вопроса уточняйте, "
-        "а не выдумывайте сведения о счетах или платежах. Не утверждайте, что выполнили операции.",
-        text, temperature=0.65,
+        "а не выдумывайте сведения о счетах или платежах. Не утверждайте, что выполнили операции. "
+        "Недавний диалог используйте только как справочный контекст.",
+        json.dumps({"message": text, "recent_dialogue": history or []}, ensure_ascii=False), temperature=0.65,
     )[:800]
 
 

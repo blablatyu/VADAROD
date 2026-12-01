@@ -21,23 +21,46 @@ const STARTERS = [
   "Оцени остаток через 14 дней",
 ];
 
+function loadDialogue(key: string): { sessionId?: string; messages: Message[] } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "{}");
+    if (Array.isArray(saved.messages)) return saved;
+  } catch { /* Start a fresh dialogue if local storage is unavailable. */ }
+  return { messages: [] };
+}
+
 export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  const storageKey = `demo-assistant-dialogue-${clientId}`;
+  const [saved] = useState(() => loadDialogue(storageKey));
+  const [messages, setMessages] = useState<Message[]>(saved.messages);
+  const [sessionId, setSessionId] = useState(saved.sessionId);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
   const [listening, setListening] = useState(false);
   const [voiceMode, setVoiceMode] = useState(false);
-  const [speakReplies, setSpeakReplies] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(true);
+  const [voiceStart, setVoiceStart] = useState(0);
+  const [speaking, setSpeaking] = useState(false);
   const voiceOpen = useRef(false);
   const receiptInput = useRef<HTMLInputElement>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const nextId = useRef(1);
+  const nextId = useRef((saved.messages[saved.messages.length - 1]?.id ?? 0) + 1);
   const sending = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const recRef = useRef<ReturnType<typeof startVoiceInput>>(null);
   const voiceSupported = getRecognitionCtor() !== null;
   const lastReply = messages[messages.length - 1];
+  const subtitle = lastReply?.role === "assistant" && lastReply.id > voiceStart ? lastReply.reply : null;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({
+        sessionId,
+        messages: messages.slice(-80).map(message => message.role === "user" ? message :
+          { ...message, reply: { ...message.reply, steps: [], draft: null } }),
+      }));
+    } catch { /* The active dialogue still works when storage is full. */ }
+  }, [messages, sessionId, storageKey]);
 
   useEffect(() => {
     if (prompt) setInput(prompt.text);
@@ -55,6 +78,23 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion ? "instant" : "smooth" });
   }, [messages.length, pending]);
 
+  function speak(text: string) {
+    const engine = window.speechSynthesis;
+    const voice = engine?.getVoices().find(v => v.localService && v.lang.toLowerCase().startsWith("ru"));
+    if (!voice) {
+      setVoiceError("Локальный русский голос недоступен. Ответ показан субтитрами.");
+      return;
+    }
+    engine.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.voice = voice;
+    utterance.lang = voice.lang;
+    utterance.onstart = () => { if (voiceOpen.current) setSpeaking(true); };
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    engine.speak(utterance);
+  }
+
   async function send(text: string, receipt?: File) {
     const message = text.trim();
     if (!message || sending.current) return;
@@ -68,19 +108,10 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
       const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId);
       setSessionId(res.session.session_id);
       setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: res.reply }]);
-      if (voiceOpen.current && speakReplies && window.speechSynthesis) {
-        const voice = window.speechSynthesis.getVoices().find(v => v.localService && v.lang.startsWith("ru"));
-        if (voice) {
-          const speech = new SpeechSynthesisUtterance(res.reply.reply);
-          speech.voice = voice;
-          speech.lang = voice.lang;
-          window.speechSynthesis.speak(speech);
-        } else {
-          setVoiceError("В браузере нет локального русского голоса. Ответ доступен в чате.");
-        }
-      }
+      if (voiceOpen.current && speakReplies) speak(res.reply.reply);
       if (res.reply.draft) onPaymentChanged();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "SESSION_NOT_FOUND") setSessionId(undefined);
       const text = err instanceof ApiError ? err.message : "Не удалось получить ответ сервера.";
       setMessages((m) => [
         ...m,
@@ -110,6 +141,8 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
       recRef.current?.stop();
       return;
     }
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
     setVoiceError(null);
     setListening(true);
     try { recRef.current = startVoiceInput(
@@ -134,6 +167,7 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
     setVoiceMode(false);
     setVoiceError(null);
     setListening(false);
+    setSpeaking(false);
     recRef.current?.abort();
     window.speechSynthesis?.cancel();
   }
@@ -157,30 +191,34 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
         {lastReply?.role === "assistant" && lastReply.reply.mode === "local-llm" &&
           <span className="badge-sim">Локальная модель</span>}
       </div>
-      {voiceMode && (
+      {voiceMode && <>
+        <div className="voice-caption" role="status" aria-live="polite">
+          <div className={`voice-light ${listening || speaking || pending ? "is-active" : ""}`} aria-hidden="true" />
+          <div className="voice-subtitles" tabIndex={0}>
+            {pending ? "Готовлю ответ…" : subtitle?.reply ?? (listening ? "Слушаю…" : "Задайте вопрос голосом или текстом")}
+          </div>
+          {subtitle?.draft && <button className="chip" type="button" onClick={closeVoice}>Открыть черновик в чате</button>}
+        </div>
         <section className="voice-panel" aria-label="Управление голосом">
           <button type="button" className={`voice-orb ${listening ? "is-listening" : ""}`} onClick={toggleVoice}
             disabled={pending || !voiceSupported} aria-label={listening ? "Остановить запись" : "Начать запись"}>
             <Icon name="microphone" />
           </button>
-          <span role="status">{listening ? "Слушаю…" : voiceSupported ? "Нажмите, чтобы говорить" : "Распознавание голоса недоступно"}</span>
+          <span>{speaking ? "Озвучиваю ответ" : listening ? "Идёт запись" : voiceSupported ? "Нажмите, чтобы говорить" : "Распознавание голоса недоступно"}</span>
           <label><input type="checkbox" checked={speakReplies} onChange={(e) => {
             setSpeakReplies(e.target.checked);
-            if (!e.target.checked) window.speechSynthesis?.cancel();
+            if (!e.target.checked) { window.speechSynthesis?.cancel(); setSpeaking(false); }
           }} /> Озвучивать ответы</label>
+          {subtitle && <button className="chip" type="button" onClick={() => speak(subtitle.reply)}>Прослушать ответ</button>}
         </section>
-      )}
-      <div className="chat-scroll" ref={scrollRef} role="log" aria-label="Диалог с помощником">
+      </>}
+      <div className="chat-scroll" hidden={voiceMode} ref={scrollRef} role="log" aria-label="Диалог с помощником">
         {!messages.length && (
           <div className="chat-welcome">
             <span className="welcome-icon"><Icon name="sparkle" /></span>
             <h2>Чем помочь?</h2>
             <p>Проверю остатки, найду операцию или подготовлю черновик платежа.</p>
-            <div className="chips">
-              {STARTERS.map((text) => (
-                <button key={text} type="button" className="chip" onClick={() => void send(text)}>{text}</button>
-              ))}
-            </div>
+            <Suggestions items={STARTERS} send={send} />
           </div>
         )}
       {messages.map((m) =>
@@ -197,13 +235,7 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
               <DraftCard clientId={clientId} draft={m.reply.draft} onUpdate={updateDraft} />
             )}
             {m.reply.suggestions.length > 0 && (
-              <div className="chips">
-                {m.reply.suggestions.map((s) => (
-                  <button key={s} type="button" className="chip" onClick={() => void send(s)}>
-                    {s}
-                  </button>
-                ))}
-              </div>
+              <Suggestions items={m.reply.suggestions} send={send} />
             )}
           </div>
         ),
@@ -221,7 +253,7 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
         {!voiceMode && <button
           type="button"
           className={`icon-btn ${listening ? "is-listening" : ""}`}
-          onClick={() => { voiceOpen.current = true; setVoiceMode(true); toggleVoice(); }}
+          onClick={() => { voiceOpen.current = true; setVoiceStart(lastReply?.id ?? 0); setVoiceMode(true); toggleVoice(); }}
           disabled={pending}
           aria-label="Голосовой режим"
           title={voiceSupported ? "Голосовой ввод" : "Голос недоступен в этом браузере"}
@@ -248,6 +280,17 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
       </form>
       {voiceError && <p className="hint check-warn">! {voiceError}</p>}
     </div>
+  );
+}
+
+function Suggestions({ items, send }: { items: string[]; send: (text: string) => void }) {
+  return (
+    <details className="chat-suggestions">
+      <summary><span className="suggestions-open">Показать подсказки</span><span className="suggestions-close">Скрыть подсказки</span></summary>
+      <div className="chips">
+        {items.map(text => <button key={text} type="button" className="chip" onClick={() => send(text)}>{text}</button>)}
+      </div>
+    </details>
   );
 }
 

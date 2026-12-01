@@ -20,4 +20,5 @@ class ChatSession(models.Model):
     last_error_message = models.CharField(max_length=300, blank=True, default="")
     pending = models.JSONField(default=dict, blank=True)
     last_explanation = models.TextField(blank=True, default="")
+    memory = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

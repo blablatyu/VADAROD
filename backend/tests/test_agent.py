@@ -84,6 +84,12 @@ class AgentFlowTests(TestCase):
         self.assertIn("Расходы: 18391.30", reply["reply"])
         self.assertNotIn("42830.00", reply["reply"])
 
+    def test_follow_up_reuses_summary_after_reloading_session(self):
+        self._say("Покажи сводку за последние 14 дней")
+        follow_up = self._say("А за 7 дней?")
+        self.assertIn("2026-11-18", follow_up["reply"])
+        self.assertEqual(len(ChatSession.objects.get(pk=self.session.pk).memory["turns"]), 2)
+
     def test_greeting_gets_friendly_reply(self):
         reply = self._say("привет")
         self.assertIn("Здравствуйте", reply["reply"])
