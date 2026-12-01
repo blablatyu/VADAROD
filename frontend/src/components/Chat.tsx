@@ -13,6 +13,7 @@ type Props = {
   clientId: number;
   prompt?: { text: string };
   voiceUri: string;
+  voiceRate: number;
   onPaymentChanged: () => void;
 };
 
@@ -32,7 +33,7 @@ function loadDialogue(key: string): { sessionId?: string; messages: Message[] } 
   return { messages: [] };
 }
 
-export function Chat({ clientId, prompt, voiceUri, onPaymentChanged }: Props) {
+export function Chat({ clientId, prompt, voiceUri, voiceRate, onPaymentChanged }: Props) {
   const storageKey = `demo-assistant-dialogue-${clientId}`;
   const [saved] = useState(() => loadDialogue(storageKey));
   const [messages, setMessages] = useState<Message[]>(saved.messages);
@@ -93,6 +94,7 @@ export function Chat({ clientId, prompt, voiceUri, onPaymentChanged }: Props) {
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.voice = voice;
     utterance.lang = voice.lang;
+    utterance.rate = voiceRate;
     utterance.onstart = () => { if (voiceOpen.current) setSpeaking(true); };
     utterance.onend = () => setSpeaking(false);
     utterance.onerror = () => setSpeaking(false);
