@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
-import { startVoiceInput, getRecognitionCtor } from "../voice";
+import { startVoiceInput, getRecognitionCtor, localRussianVoices } from "../voice";
 import type { ChatReply, Payment, Step } from "../types";
 import { DraftCard } from "./DraftCard";
 import { Icon } from "./Icon";
@@ -12,10 +12,13 @@ type Message =
 type Props = {
   clientId: number;
   prompt?: { text: string };
+  voiceUri: string;
   onPaymentChanged: () => void;
 };
 
 const STARTERS = [
+  "Что ты умеешь?",
+  "Покажи контакты",
   "Сколько денег на счетах?",
   "Найди последнюю операцию с ООО Альфа",
   "Оцени остаток через 14 дней",
@@ -29,7 +32,7 @@ function loadDialogue(key: string): { sessionId?: string; messages: Message[] } 
   return { messages: [] };
 }
 
-export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
+export function Chat({ clientId, prompt, voiceUri, onPaymentChanged }: Props) {
   const storageKey = `demo-assistant-dialogue-${clientId}`;
   const [saved] = useState(() => loadDialogue(storageKey));
   const [messages, setMessages] = useState<Message[]>(saved.messages);
@@ -80,7 +83,8 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
 
   function speak(text: string) {
     const engine = window.speechSynthesis;
-    const voice = engine?.getVoices().find(v => v.localService && v.lang.toLowerCase().startsWith("ru"));
+    const available = localRussianVoices();
+    const voice = available.find(item => item.voiceURI === voiceUri) ?? available.find(item => item.default) ?? available[0];
     if (!voice) {
       setVoiceError("Локальный русский голос недоступен. Ответ показан субтитрами.");
       return;
@@ -148,7 +152,7 @@ export function Chat({ clientId, prompt, onPaymentChanged }: Props) {
     try { recRef.current = startVoiceInput(
       (text) => {
         setListening(false);
-        if (voiceOpen.current) setInput(text);
+        if (voiceOpen.current) void send(text);
       },
       (msg) => {
         setListening(false);
@@ -304,11 +308,6 @@ function StepTimeline({ steps }: { steps: Step[] }) {
           <span className="step-mark">{s.status === "ok" ? "✓" : "✕"}</span>
           <div>
             <div className="step-title">{s.title}</div>
-            <div className="step-meta mono">
-              {s.tool} · HTTP {s.http_status} · {s.request_id}
-              {s.simulated ? " · имитация" : ""}
-            </div>
-            {s.status === "error" && s.error && <div className="step-error">{s.error}</div>}
           </div>
         </li>
       ))}

@@ -11,6 +11,10 @@ type RecognitionLike = {
 
 type RecognitionCtor = new () => RecognitionLike;
 
+export function localRussianVoices() {
+  return window.speechSynthesis?.getVoices().filter(voice => voice.localService && voice.lang.toLowerCase().startsWith("ru")) ?? [];
+}
+
 export function getRecognitionCtor(): RecognitionCtor | null {
   const w = window as unknown as {
     SpeechRecognition?: RecognitionCtor;

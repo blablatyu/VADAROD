@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Chat } from "./components/Chat";
+import { localRussianVoices } from "./voice";
 import { formatMoney, Home, TransactionList } from "./components/Home";
 import { Icon, type IconName } from "./components/Icon";
 import type { Account, BankTransaction, Client, Payment } from "./types";
@@ -54,6 +55,15 @@ export function App() {
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState<number | null>(null);
   const [tab, setTab] = useState<Tab>("home");
+  const [voiceUri, setVoiceUri] = useState(() => localStorage.getItem("demo-assistant-voice") ?? "");
+  const [voices, setVoices] = useState(localRussianVoices);
+  useEffect(() => {
+    const engine = window.speechSynthesis;
+    const sync = () => setVoices(localRussianVoices());
+    engine?.addEventListener("voiceschanged", sync);
+    sync();
+    return () => engine?.removeEventListener("voiceschanged", sync);
+  }, []);
   const [disabledProfiles, setDisabledProfiles] = useState<number[]>(() => {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem("demo-disabled-assistant") ?? "[]");
@@ -137,6 +147,17 @@ export function App() {
           disabled={clientId === null} onClick={toggleAssistant}>
           ИИ-помощник <span aria-hidden="true" />
         </button>
+        <label className="voice-setting">
+          Голос помощника
+          <select value={voices.some(voice => voice.voiceURI === voiceUri) ? voiceUri : ""}
+            disabled={!voices.length} onChange={(event) => {
+              setVoiceUri(event.target.value);
+              localStorage.setItem("demo-assistant-voice", event.target.value);
+            }}>
+            <option value="">{voices.length ? "Системный русский" : "Нет локальных русских голосов"}</option>
+            {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
+          </select>
+        </label>
       </section>
       <section className="control-group">
         <h2 className="control-label">Оформление</h2>
@@ -236,7 +257,7 @@ export function App() {
                 )}
                 <div className="screen chat-screen" hidden={tab !== "assistant"}>
                   {assistantEnabled
-                    ? <Chat key={clientId} clientId={clientId} prompt={prompt} onPaymentChanged={refresh} />
+                    ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri} onPaymentChanged={refresh} />
                     : <div className="empty-state"><h1 className="page-title">Помощник выключен</h1>
                         <button className="btn btn-primary" type="button" onClick={toggleAssistant}>Включить помощника</button>
                       </div>}

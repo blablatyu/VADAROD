@@ -78,13 +78,19 @@ def latest_payment_date(client_id):
     return BankTransaction.objects.filter(client_id=client_id).exclude(payment_id="").values_list("date", flat=True).first()
 
 
+def _demo_phone(counterparty_id):
+    suffix = counterparty_id.removeprefix("CP-")
+    return f"+3750000{suffix.zfill(5)}" if suffix.isascii() and suffix.isdigit() else ""
+
+
 def search_counterparties(client_id, query=""):
     client = get_client(client_id)
     linked_ids = set(client.counterparties.values_list("id", flat=True))
     qs = Counterparty.objects.prefetch_related("accounts")
     if query:
         q = query.strip().lower()
-        qs = [c for c in qs if q in c.id.lower() or q in c.name.lower() or q == c.unp]
+        qs = [c for c in qs if q in c.id.lower() or q in c.name.lower() or q == c.unp
+              or (c.id in linked_ids and q == _demo_phone(c.id))]
     else:
         qs = list(qs)
     return [
@@ -94,6 +100,7 @@ def search_counterparties(client_id, query=""):
             "unp": c.unp,
             "accounts": [a.iban for a in c.accounts.all()],
             "linked": c.id in linked_ids,
+            "demo_phone": _demo_phone(c.id) if c.id in linked_ids else "",
             "bank": "ОАО «СБЕР БАНК» Г.МИНСК",
             "bic": "BPSBBY2X",
         }

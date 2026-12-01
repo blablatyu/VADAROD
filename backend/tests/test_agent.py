@@ -90,6 +90,27 @@ class AgentFlowTests(TestCase):
         self.assertIn("2026-11-18", follow_up["reply"])
         self.assertEqual(len(ChatSession.objects.get(pk=self.session.pk).memory["turns"]), 2)
 
+    def test_short_recipient_and_purpose_continue_payment_after_help(self):
+        self.assertIn("получателя", self._say("Подготовь документ на перевод")["reply"])
+        self.assertIn("сумму", self._say("Альфа")["reply"])
+        self._say("Что ты умеешь?")
+        self.assertIn("назначение", self._say("90 BYN")["reply"])
+        before = self._balance()
+        draft = self._say("канцтовары")["draft"]
+        self.assertEqual(draft["recipient_name"], "ООО Альфа")
+        self.assertEqual(draft["amount"], "90.00")
+        self.assertEqual(self._balance(), before)
+
+    def test_phone_contact_continues_pending_payment_without_using_phone_as_amount(self):
+        self._say("Подготовь документ на перевод")
+        contacts = self._say("Покажи контакты")
+        self.assertIn("+375000000001", contacts["suggestions"])
+        self.assertEqual(len(contacts["suggestions"]), 6)
+        self.assertIn("сумму", self._say("+375 (00) 000-00-01")["reply"])
+        draft = self._say("25 BYN за бумагу")["draft"]
+        self.assertEqual(draft["recipient_name"], "ООО Альфа")
+        self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
+
     def test_greeting_gets_friendly_reply(self):
         reply = self._say("привет")
         self.assertIn("Здравствуйте", reply["reply"])
