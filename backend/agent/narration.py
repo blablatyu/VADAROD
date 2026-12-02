@@ -22,6 +22,7 @@ _IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b")
 _PAYMENT_ID_RE = re.compile(r"\bpay_[0-9a-f]{16}\b", re.IGNORECASE)
 _CONTACT_ID_RE = re.compile(r"\bCP-\d{3}\b", re.IGNORECASE)
 _CODE_RE = re.compile(r"(?:```|`|https?://|www\.|<[a-zA-Z/]|[{}])")
+_MONEY_RE = re.compile(_NUMBER_RE.pattern + r"\s*(?:BYN|руб\w*)\b", re.IGNORECASE)
 _META_RE = re.compile(r"\b(?:FACTS|TEMPLATE|JSON|PROMPT|SUCCEEDED|AWAITING_CONFIRMATION)\b", re.IGNORECASE)
 _SUCCESS_CLAIM = re.compile(
     r"(?:плат[её]ж|перевод|операци[яю]|деньги|средства|сумма)[^.!?]{0,40}?"
@@ -56,14 +57,17 @@ def narrate(session, text, result):
         return result
     history = (getattr(session, "memory", None) or {}).get("turns", [])
     try:
-        content = llm.respond(text, template, build_facts(result), history)
+        facts = {"small_talk": True} if result.get("small_talk") else build_facts(result)
+        content = llm.respond(text, template, facts, history)
     except llm.ModelUnavailable:
         return result
     content = _clean(content)
+    if result.get("small_talk") and "?" in content and text.casefold().strip(" .!?").split(",")[-1].strip() in content.casefold():
+        return result
     if not content or content == template or not grounded(content, result, template):
         return result
     result["reply_narration"] = content
-    if _details_useful(result):
+    if _details_useful(result) or result.get("clarification"):
         result.setdefault("reply_details", template)
     return result
 
@@ -103,6 +107,8 @@ def grounded(text, result, template):
         return False
     if _CODE_RE.search(text) or _META_RE.search(text):
         return False
+    if _MONEY_RE.search(template) and not _MONEY_RE.search(text):
+        return False
 
     allowed_text = template + "\n" + json.dumps(result, ensure_ascii=False, default=str)
     allowed_numbers = _numbers(allowed_text)
@@ -121,7 +127,7 @@ def grounded(text, result, template):
                 return False
 
     awaiting = _draft_awaiting(result)
-    has_success = "SUCCEEDED" in allowed_text and not awaiting
+    has_success = any(payment.get("status") == "SUCCEEDED" for payment in _payment_records(result)) and not awaiting
     if has_success:
         if _NEGATED_SUCCESS.search(text):
             return False
@@ -169,19 +175,20 @@ def _success_claim(text):
 
 
 def _draft_awaiting(result):
+    return any(payment.get("status") == "AWAITING_CONFIRMATION" for payment in _payment_records(result))
+
+
+def _payment_records(result):
     draft = result.get("draft")
-    if isinstance(draft, dict) and draft.get("status") == "AWAITING_CONFIRMATION":
-        return True
+    if isinstance(draft, dict):
+        yield draft
     for step in result.get("steps", []) or []:
         data = step.get("result") or {}
         for key in ("payment", "draft"):
             payment = data.get(key)
-            if isinstance(payment, dict) and payment.get("status") == "AWAITING_CONFIRMATION":
-                return True
-        for payment in data.get("payments", []) or []:
-            if isinstance(payment, dict) and payment.get("status") == "AWAITING_CONFIRMATION":
-                return True
-    return False
+            if isinstance(payment, dict):
+                yield payment
+        yield from (payment for payment in data.get("payments", []) or [] if isinstance(payment, dict))
 
 
 def _details_useful(result):

@@ -1528,7 +1528,9 @@ def process_message(session: ChatSession, text: str):
     result = _process_message(session, text)
     if not result["suggestions"] and not result.get("contact_form") and (result["clarification"] or not result["steps"]):
         result["suggestions"] = _dynamic_suggestions(session, text)
-    result = narration.narrate(session, text, result)
+    if result["reply"] != OUT_OF_SCOPE_TEXT:
+        result = narration.narrate(session, text, result)
+    result.pop("small_talk", None)
     _record_steps(session, result)
     turns = session.memory.get("turns", [])
     visible = result.get("reply_narration") or result["reply"]
@@ -1622,15 +1624,15 @@ def _process_message(session: ChatSession, text: str):
     ):
         return _transfer_guide()
     if re.fullmatch(r"(?:(?:привет|здравствуй(?:те)?|добрый день)[, !.]+)?(?:как дела|как ты|как настроение)", normalized):
-        return _reply(choice((
+        return {**_reply(choice((
             "Привет! Всё хорошо. Давай вернёмся к работе. С чего начнём?",
             "Всё в порядке, спасибо! Что посмотрим сегодня?",
             "Спасибо, что спросили. Я на связи. Чем помочь с делами?",
-        )))
+        ))), "small_talk": True}
     if re.fullmatch(r"(?:спасибо(?: большое)?|огромное спасибо|благодарю|выручил(?:а)?|очень помог(?:ла)?)(?: за помощь)?", normalized):
-        return _reply(choice(("Пожалуйста! Если понадобится помощь, я на связи.", "Всегда пожалуйста. Что ещё посмотрим?")))
+        return {**_reply("Пожалуйста! Если понадобится помощь, я на связи."), "small_talk": True}
     if re.fullmatch(r"(?:пока|до свидания|до встречи|увидимся|спокойной ночи)", normalized):
-        return _reply(choice(("До связи! Хорошего дня.", "Всего доброго! Буду рядом, если понадобится.")))
+        return {**_reply("До связи! Хорошего дня."), "small_talk": True}
     if re.fullmatch(r"(?:ты тут|ты здесь|ты на связи|на связи|как сам|как сама|как вы|что нового|чем занят(?:а|ы)?)", normalized):
         return _reply(choice((
             "Я здесь и готов помочь. Что посмотрим?",
