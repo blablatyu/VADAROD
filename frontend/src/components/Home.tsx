@@ -1,13 +1,16 @@
 import { useState } from "react";
+import { api, ApiError } from "../api";
 import type { Account, BankTransaction } from "../types";
 import { Icon } from "./Icon";
 
 type Props = {
+  clientId: number;
   accounts: Account[] | null;
   transactions: BankTransaction[] | null;
   error: string | null;
   onOpenAssistant: (prompt?: string) => void;
   onOpenHistory: () => void;
+  onAccountsChanged: () => Promise<void> | void;
   assistantEnabled: boolean;
 };
 
@@ -55,12 +58,48 @@ export function TransactionList({ transactions }: { transactions: BankTransactio
 }
 
 export function Home({
-  accounts, transactions, error, onOpenAssistant, onOpenHistory, assistantEnabled,
+  clientId, accounts, transactions, error, onOpenAssistant, onOpenHistory, onAccountsChanged, assistantEnabled,
 }: Props) {
   const [hidden, setHidden] = useState(false);
+  const [editingIban, setEditingIban] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [makePrimary, setMakePrimary] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState("");
   const known = accounts?.filter((account) => account.balance !== null) ?? [];
   const total = known.length ? formatMoney(sumBalances(known)) : "—";
   const currency = accounts?.[0]?.currency ?? "BYN";
+  const editingAccount = accounts?.find((account) => account.iban === editingIban) ?? null;
+
+  function editAccount(account: Account) {
+    setEditingIban(account.iban);
+    setEditName(account.name);
+    setMakePrimary(false);
+    setEditError("");
+  }
+
+  async function saveAccountSettings(event: React.FormEvent) {
+    event.preventDefault();
+    if (!editingAccount || editBusy) return;
+    const changes: { name?: string; is_primary?: boolean } = {};
+    if (editName.trim() !== editingAccount.name.trim()) changes.name = editName.trim();
+    if (makePrimary && !editingAccount.is_primary) changes.is_primary = true;
+    if (!Object.keys(changes).length) {
+      setEditingIban(null);
+      return;
+    }
+    setEditBusy(true);
+    setEditError("");
+    try {
+      await api.updateAccount(clientId, editingAccount.iban, changes);
+      await onAccountsChanged();
+      setEditingIban(null);
+    } catch (err) {
+      setEditError(err instanceof ApiError ? err.message : "Не удалось сохранить настройки счёта.");
+    } finally {
+      setEditBusy(false);
+    }
+  }
 
   return (
     <div className="home">
@@ -115,13 +154,62 @@ export function Home({
           <div className="account-grid">
             {accounts.map((account) => (
               <div className="account-tile" key={account.iban}>
-                <Icon name="building" />
-                <span title={account.iban}>Счёт • {account.iban.slice(-4)}</span>
+                <div className="account-tile-head">
+                  <Icon name="building" />
+                  <span className="account-tile-name" title={`${account.display_name} · ${account.iban}`}>
+                    {account.display_name}
+                  </span>
+                  <button type="button" className="account-tile-edit"
+                    aria-label={`Настроить счёт ${account.display_name}`}
+                    aria-expanded={editingIban === account.iban}
+                    onClick={() => editingIban === account.iban ? setEditingIban(null) : editAccount(account)}>
+                    <Icon name="settings" />
+                  </button>
+                </div>
+                <div className="account-tile-meta">
+                  {account.is_primary && <span className="account-primary">Основной</span>}
+                  <span>…{account.iban.slice(-4)}</span>
+                </div>
                 <strong>{hidden ? "••••" : account.balance === null ? "Нет данных" : `${formatMoney(account.balance)} ${account.currency}`}</strong>
                 {account.note && <small className="check-warn">{account.note}</small>}
               </div>
             ))}
           </div>
+          {editingAccount && (
+            <form className="card account-editor" aria-label={`Настройка счёта ${editingAccount.display_name}`}
+              onSubmit={saveAccountSettings}>
+              <div className="account-editor-head">
+                <div>
+                  <strong>Настройка счёта</strong>
+                  <small className="mono">…{editingAccount.iban.slice(-4)} · {editingAccount.iban}</small>
+                </div>
+                <button type="button" className="icon-btn" aria-label="Закрыть настройку счёта"
+                  disabled={editBusy} onClick={() => setEditingIban(null)}>
+                  <Icon name="close" />
+                </button>
+              </div>
+              <label>
+                Название счёта
+                <input value={editName} maxLength={80} autoComplete="off" disabled={editBusy}
+                  placeholder="Например, Основной счёт" onChange={event => setEditName(event.target.value)} />
+              </label>
+              <label className="account-primary-choice">
+                <input type="checkbox" checked={editingAccount.is_primary || makePrimary}
+                  disabled={editBusy || editingAccount.is_primary}
+                  onChange={event => setMakePrimary(event.target.checked)} />
+                <span>Использовать для новых черновиков</span>
+              </label>
+              <p className="hint">Основной счёт подставляется в черновик, пока вы не назовёте другой счёт явно.</p>
+              {editError && <p className="check check-error" role="alert">✕ {editError}</p>}
+              <div className="draft-actions">
+                <button type="button" className="btn btn-ghost" disabled={editBusy}
+                  onClick={() => setEditingIban(null)}>Отмена</button>
+                <button type="submit" className="btn btn-primary" disabled={editBusy}>
+                  {editBusy ? "Сохраняю…" : "Сохранить"}
+                </button>
+              </div>
+            </form>
+          )}
         </section>
       )}
 

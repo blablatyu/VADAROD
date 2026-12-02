@@ -234,6 +234,7 @@ def parse(text):
         "days": None,
         "account_iban": None,
         "account_hint": None,
+        "account_ordinal": None,
     }
 
     cp = CP_ID_RE.search(t)
@@ -267,6 +268,23 @@ def parse(text):
     if hint and not re.search(r"получател", _norm(hint.group(0))):
         result["account_hint"] = hint.group(1)
         amount_text = amount_text[:hint.start(1)] + " " + amount_text[hint.end(1):]
+    ordinal_match = re.search(
+        r"\b(?:на|по|со?|из)\s+(\d{1,2})(?:-?[а-яё]*)?\s+сч[её]т(?:а|у|ом|е)?\b", t, re.IGNORECASE,
+    ) or re.search(r"\bсч[её]т(?:а|у|ом|е)?\s*(?:№|номер)?\s*(\d{1,2})(?!\d)", t, re.IGNORECASE)
+    ordinal_number = int(ordinal_match.group(1)) if ordinal_match else None
+    if ordinal_number is None:
+        ordinal_word = re.search(
+            r"\b(перв|втор|трет|четверт|пят|шест|седьм|восьм|девят|десят)\w*\s+сч[её]т(?:а|у|ом|е)?\b",
+            low,
+        )
+        if ordinal_word:
+            ordinal_number = (
+                "перв втор трет четверт пят шест седьм восьм девят десят".split()
+            ).index(ordinal_word.group(1)) + 1
+    if ordinal_number is not None:
+        result["account_ordinal"] = ordinal_number
+        if ordinal_match:
+            amount_text = amount_text[:ordinal_match.start()] + " " + amount_text[ordinal_match.end():]
     if result["account_iban"]:
         amount_text = IBAN_RE.sub(" ", amount_text)
     result["amount"] = _amount(amount_text)

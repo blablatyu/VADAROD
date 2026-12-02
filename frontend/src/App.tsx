@@ -474,9 +474,9 @@ export function App() {
             ) : (
               <>
                 <div className="screen" hidden={tab !== "home"}>
-                  <Home key={clientId} accounts={data?.accounts ?? null} transactions={data?.transactions ?? null}
+                  <Home key={clientId} clientId={clientId} accounts={data?.accounts ?? null} transactions={data?.transactions ?? null}
                     error={error} onOpenAssistant={openAssistant} onOpenHistory={() => setTab("history")}
-                    assistantEnabled={assistantEnabled} />
+                    onAccountsChanged={refresh} assistantEnabled={assistantEnabled} />
                 </div>
                 {tab === "history" && (
                   <div className="screen">

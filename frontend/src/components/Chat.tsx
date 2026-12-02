@@ -4,6 +4,7 @@ import { startVoiceInput, getRecognitionCtor, isMaleRussianVoice, localRussianVo
 import type { AssistantPermissions, ChatReply, ContactDeleteProposal, ContactFields, Payment, Step } from "../types";
 import { DraftCard } from "./DraftCard";
 import { ContactForm } from "./Contacts";
+import { ChatInsights } from "./ChatInsights";
 import { Icon } from "./Icon";
 
 type Message =
@@ -513,7 +514,9 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
           </div>
         ) : (
           <div key={m.id} className="assistant-block">
-            <div className="bubble bubble-assistant">{m.reply.reply}</div>
+            {m.reply.insights?.length
+              ? <ChatInsights insights={m.reply.insights} />
+              : <div className="bubble bubble-assistant">{m.reply.reply}</div>}
             {m.reply.mode === "llm-fallback" && <p className="hint">Модель недоступна. Ответ сформирован в демо-режиме.</p>}
             {m.reply.steps.length > 0 && showSteps && <StepTimeline steps={m.reply.steps} />}
             {m.reply.draft && (

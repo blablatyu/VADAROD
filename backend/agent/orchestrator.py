@@ -158,14 +158,20 @@ def assistant_status(session=None):
 def _account_match(accounts, intent):
     full_iban = intent.get("account_iban")
     hint = intent.get("account_hint")
-    if not full_iban and not hint:
+    ordinal = intent.get("account_ordinal")
+    if not full_iban and not hint and not ordinal:
         return None, None
     if full_iban:
         matches = [account for account in accounts if account["iban"] == full_iban]
         label = full_iban
-    else:
+    elif hint:
         matches = [account for account in accounts if account["iban"].endswith(hint)]
         label = f"…{hint}"
+    else:
+        if 1 <= ordinal <= len(accounts):
+            return accounts[ordinal - 1], None
+        available = ", ".join(account["iban"] for account in accounts) or "счетов нет"
+        return None, f"Счёта №{ordinal} нет среди ваших счетов. Доступны: {available}."
     if len(matches) == 1:
         return matches[0], None
     available = ", ".join(account["iban"] for account in accounts) or "счетов нет"
@@ -174,7 +180,7 @@ def _account_match(accounts, intent):
     return None, f"Счёт {label} не найден среди ваших счетов. Доступны: {available}."
 
 
-def _reply(text, steps=None, draft=None, clarification=False, error=None):
+def _reply(text, steps=None, draft=None, clarification=False, error=None, insights=None):
     return {
         "reply": text,
         "steps": steps or [],
@@ -182,6 +188,7 @@ def _reply(text, steps=None, draft=None, clarification=False, error=None):
         "clarification": clarification,
         "error": error,
         "suggestions": [],
+        "insights": insights or [],
         "mode": "demo-rules",
         "llm_configured": llm.configured(),
     }
@@ -216,11 +223,12 @@ def _balance_text(accounts_data):
     lines = []
     total = Decimal("0")
     for acc in accounts_data:
+        label = acc.get("display_name") or f"Счёт • {acc['iban'][-4:]}"
         if acc["balance"] is None:
-            lines.append(f"• {acc['iban']}: нет данных об остатке")
+            lines.append(f"• {label} · …{acc['iban'][-4:]}: нет данных об остатке")
         else:
             total += Decimal(acc["balance"])
-            lines.append(f"• {acc['iban']}: {acc['balance']} {settings.DEMO_CURRENCY}")
+            lines.append(f"• {label} · …{acc['iban'][-4:]}: {acc['balance']} {settings.DEMO_CURRENCY}")
     return lines, total
 
 
@@ -238,7 +246,28 @@ def _read_balances(session, steps):
     return accounts
 
 
-def handle_balance(session, steps, account_hint=None):
+def _balance_insight(accounts_data, total):
+    known = [acc for acc in accounts_data if acc["balance"] is not None]
+    return {
+        "kind": "balances",
+        "accounts": [
+            {
+                "iban": acc["iban"],
+                "display_name": acc.get("display_name") or f"Счёт • {acc['iban'][-4:]}",
+                "balance": acc["balance"],
+                "currency": acc.get("currency", settings.DEMO_CURRENCY),
+                "is_primary": bool(acc.get("is_primary")),
+            }
+            for acc in accounts_data
+        ],
+        "total": money(total) if known else None,
+        "currency": settings.DEMO_CURRENCY,
+        "known_count": len(known),
+        "unknown_count": len(accounts_data) - len(known),
+    }
+
+
+def handle_balance(session, steps, account_hint=None, account_ordinal=None):
     accounts = _read_balances(session, steps)
     if accounts is None:
         return _reply(f"Не удалось получить счета: {steps[-1]['error']} Попробуйте ещё раз.", steps)
@@ -248,12 +277,25 @@ def handle_balance(session, steps, account_hint=None):
         accounts = [account for account in accounts if account["iban"].endswith(account_hint)]
         if not accounts:
             return _reply(f"Счёт …{account_hint} не найден среди ваших счетов.", steps, clarification=True)
+    elif account_ordinal is not None:
+        if not 1 <= account_ordinal <= len(accounts):
+            return _reply(f"Счёта №{account_ordinal} нет среди ваших счетов.", steps, clarification=True)
+        accounts = [accounts[account_ordinal - 1]]
     lines, total = _balance_text(accounts)
     if all(acc["balance"] is None for acc in accounts):
         return _reply("Остатки по счетам недоступны. Попробуйте ещё раз чуть позже.", steps)
-    text = "Остатки по счетам (это текущий остаток по данным имитации банка):\n" + "\n".join(lines)
-    text += f"\n\nИтого по счетам с данными: {money(total)} {settings.DEMO_CURRENCY}."
-    return _reply(text, steps)
+    if len(accounts) == 1:
+        account = accounts[0]
+        text = (
+            f"{account.get('display_name') or 'Счёт'} · …{account['iban'][-4:]}: "
+            f"{account['balance']} {settings.DEMO_CURRENCY}."
+        )
+    else:
+        text = (
+            "Остатки по счетам (данные имитации банка):\n" + "\n".join(lines)
+            + f"\n\nИтого по счетам с данными: {money(total)} {settings.DEMO_CURRENCY}."
+        )
+    return _reply(text, steps, insights=[_balance_insight(accounts, total)])
 
 
 def _transaction_query(intent):
@@ -295,6 +337,14 @@ def handle_transactions(session, intent, steps):
     return _reply(text, steps)
 
 
+def _operations_label(count):
+    if count % 10 == 1 and count % 100 != 11:
+        return "операция"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return "операции"
+    return "операций"
+
+
 def handle_summary(session, intent, steps):
     days = intent["days"] or 30
     step = run_tool("get_transactions", {"client_id": session.client_id, "days": days, "limit": 200}, "Сверяю поступления и расходы")
@@ -312,11 +362,27 @@ def handle_summary(session, intent, steps):
     currency = settings.DEMO_CURRENCY
     largest = max((row for row in rows if row["direction"] == "OUT"), key=lambda row: Decimal(row["amount"]), default=None)
     largest_line = f"\nКрупнейшее списание: {largest['counterparty']} · {largest['amount']} {currency} ({largest['date']})" if largest else ""
+    insight = {
+        "kind": "summary",
+        "date_from": result["date_from"],
+        "date_to": result["date_to"],
+        "count": len(rows),
+        "incoming": money(incoming),
+        "outgoing": money(outgoing),
+        "net": money(incoming - outgoing),
+        "currency": currency,
+        "largest": {
+            "counterparty": largest["counterparty"],
+            "amount": largest["amount"],
+            "date": largest["date"],
+        } if largest else None,
+    }
     return _reply(
-        f"Сводка с {result['date_from']} по {result['date_to']} · {len(rows)} операций\n\n"
+        f"Сводка с {result['date_from']} по {result['date_to']} · {len(rows)} {_operations_label(len(rows))}\n\n"
         f"Поступления: {money(incoming)} {currency}\nРасходы: {money(outgoing)} {currency}\n"
         f"Разница: {money(incoming - outgoing)} {currency}{largest_line}\n\nПо истории исполненных операций демо-банка.",
         steps,
+        insights=[insight],
     )
 
 
@@ -557,31 +623,33 @@ def handle_prepare(session, intent, steps, counterparty=None):
         intent["_awaiting"] = "account"
         return _reply(f"Черновик не создан. {account_error}", steps, clarification=True, error="INVALID_ACCOUNT")
 
-    if selected is not None:
-        b = run_tool("get_balance", {"client_id": session.client_id, "account_iban": selected["iban"]}, "Проверяю остаток счёта")
-        steps.append(b)
-        if not _ok(b):
-            return _reply(f"Не удалось проверить выбранный счёт: {b['error']}", steps, error=b["error_code"])
-        if selected["balance"] is None:
-            available = ", ".join(a["iban"] for a in accounts if a["balance"] is not None) or "нет счетов с данными"
-            return _reply(
-                f"По счёту {selected['iban']} нет данных об остатке. Выберите другой счёт: {available}.",
-                steps, clarification=True, error="ACCOUNT_UNAVAILABLE",
-            )
-        best = selected
-    else:
-        candidates = [a for a in accounts if a["balance"] is not None]
-        if not candidates:
-            return _reply("Нет счёта с данными об остатке для списания.", steps, error="ACCOUNT_UNAVAILABLE")
-        best = None
-        for acc in sorted(candidates, key=lambda a: Decimal(a["balance"]), reverse=True):
-            b = run_tool("get_balance", {"client_id": session.client_id, "account_iban": acc["iban"]}, "Проверяю остаток счёта")
-            steps.append(b)
-            if _ok(b):
-                best = acc
-                break
-        if best is None:
-            return _reply("Не удалось проверить остаток ни по одному счёту.", steps, error="BALANCE_UNAVAILABLE")
+    explicit_account = selected is not None
+    if selected is None:
+        selected = next((account for account in accounts if account.get("is_primary")), None)
+        if selected is None and accounts:
+            selected = accounts[0]
+    if selected is None:
+        return _reply("Нет счёта для списания.", steps, error="ACCOUNT_UNAVAILABLE")
+
+    b = run_tool(
+        "get_balance",
+        {"client_id": session.client_id, "account_iban": selected["iban"]},
+        "Проверяю остаток счёта" if explicit_account else "Проверяю остаток основного счёта",
+    )
+    steps.append(b)
+    if not _ok(b):
+        return _reply(f"Не удалось проверить выбранный счёт: {b['error']}", steps, error=b["error_code"])
+    if selected["balance"] is None:
+        available = ", ".join(
+            f"{a.get('display_name') or a['iban']} (…{a['iban'][-4:]})"
+            for a in accounts if a["balance"] is not None
+        ) or "нет счетов с данными"
+        return _reply(
+            f"По счёту «{selected.get('display_name') or selected['iban']}» нет данных об остатке. "
+            f"Выберите другой счёт: {available}.",
+            steps, clarification=True, error="ACCOUNT_UNAVAILABLE",
+        )
+    best = selected
 
     base = {
         "client_id": session.client_id,
@@ -624,10 +692,11 @@ def handle_prepare(session, intent, steps, counterparty=None):
     session.last_error_message = ""
     session.save(update_fields=["last_payment_id", "last_counterparty_id", "last_error_code", "last_error_message"])
     warnings = [c["message"] for c in draft.get("checks", []) if c["level"] == "warn"]
+    account_label = f"{best.get('display_name') or 'Счёт'} · …{best['iban'][-4:]}"
     text = (
         f"Черновик платежа {draft['id']} готов, но не отправлен в банк.\n"
         f"Получатель: {draft['recipient_name']}, УНП {draft['recipient_unp']}.\n"
-        f"Сумма: {draft['amount']} {draft['currency']}. Счёт списания: {draft['account_iban']}.\n"
+        f"Сумма: {draft['amount']} {draft['currency']}. Счёт списания: {account_label}.\n"
         f"Назначение: {draft['purpose'] or 'не указано'}."
     )
     if warnings:
@@ -908,7 +977,7 @@ def _dispatch(session, intent):
     if kind == "CALENDAR_UNSUPPORTED":
         return _reply("Бизнес-календарь пока в плане и в демо не реализован.")
     if kind == "BALANCE":
-        return handle_balance(session, steps, intent.get("account_hint"))
+        return handle_balance(session, steps, intent.get("account_hint"), intent.get("account_ordinal"))
     if kind == "TRANSACTIONS":
         return handle_transactions(session, intent, steps)
     if kind == "SUMMARY":
@@ -1178,7 +1247,7 @@ def _process_message(session: ChatSession, text: str):
         return _reply(OUT_OF_SCOPE_TEXT)
     known_local_workflow = rules["intent"] in {
         "REPEAT_PAYMENT", "EXPLAIN", "WHY_REJECTED", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS",
-    } or bool(rules.get("account_hint")) or (
+    } or bool(rules.get("account_hint")) or bool(rules.get("account_ordinal")) or (
         settings.LLM_PROVIDER == "llama.cpp"
         and (rules["intent"] != "UNKNOWN" or summary_requested or period_follow_up)
     )
