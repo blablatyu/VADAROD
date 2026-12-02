@@ -19,6 +19,9 @@ const paths = {
   system: "M4 5h16v12H4zM8 21h8m-4-4v4",
   sun: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5m-2 7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z",
   moon: "M20.9 14.5A9 9 0 0 1 9.5 3.1 9 9 0 1 0 20.9 14.5Z",
+  volume: "M11 5 6 9H3v6h3l5 4zm4 4a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12",
+  repeat: "m17 2 4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4m14-3v2a4 4 0 0 1-4 4H3",
+  stop: "M8 8h8v8H8z",
 } as const;
 
 export type IconName = keyof typeof paths;

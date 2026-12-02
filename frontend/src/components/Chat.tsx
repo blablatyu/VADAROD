@@ -439,17 +439,38 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
             disabled={pending || !voiceSupported} aria-label={listening ? "Остановить запись" : "Начать запись"}>
             <Icon name="microphone" />
           </button>
-          <span>{speaking ? "Озвучиваю ответ" : listening ? "Идёт запись" : voiceSupported ? "Нажмите, чтобы говорить" : "Распознавание голоса недоступно"}</span>
-          <label><input type="checkbox" checked={speakReplies} onChange={(e) => {
-            setSpeakReplies(e.target.checked);
-            if (!e.target.checked) stopSpeech();
-          }} /> Озвучивать ответы</label>
-          <label><input type="checkbox" checked={handsFree} onChange={(e) => setHandsFree(e.target.checked)} />
-            Слушать после ответа</label>
-          {subtitle && <button className="chip voice-playback" type="button"
-            onClick={() => speaking ? stopSpeech() : void speak(subtitle.reply)}>
-            {speaking ? "Остановить ответ" : "Прослушать ответ"}
-          </button>}
+          <span className="voice-hint">{speaking ? "Озвучиваю ответ" : listening ? "Идёт запись" : voiceSupported ? "Нажмите, чтобы говорить" : "Распознавание голоса недоступно"}</span>
+          <div className="voice-options">
+            <button type="button" role="switch" aria-checked={speakReplies} className="voice-option"
+              onClick={() => {
+                const next = !speakReplies;
+                setSpeakReplies(next);
+                if (!next) stopSpeech();
+              }}>
+              <span className="voice-option-icon"><Icon name="volume" /></span>
+              <span className="voice-option-text">
+                <strong>Озвучивать ответы</strong>
+                <small>Голосом, с субтитрами</small>
+              </span>
+              <span className="voice-option-switch" aria-hidden="true" />
+            </button>
+            <button type="button" role="switch" aria-checked={handsFree} className="voice-option"
+              onClick={() => setHandsFree(!handsFree)}>
+              <span className="voice-option-icon"><Icon name="repeat" /></span>
+              <span className="voice-option-text">
+                <strong>Слушать после ответа</strong>
+                <small>Микрофон включается сам</small>
+              </span>
+              <span className="voice-option-switch" aria-hidden="true" />
+            </button>
+          </div>
+          {subtitle && (
+            <button className="btn btn-ghost voice-playback" type="button"
+              onClick={() => speaking ? stopSpeech() : void speak(subtitle.reply)}>
+              <Icon name={speaking ? "stop" : "volume"} />
+              {speaking ? "Остановить озвучивание" : "Озвучить ответ"}
+            </button>
+          )}
         </section>
       </>}
       <div className="chat-scroll" hidden={voiceMode} ref={scrollRef} role="log" aria-label="Диалог с помощником">
@@ -527,7 +548,12 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
           <Icon name="send" />
         </button>
       </form>
-      {voiceError && <p className="hint check-warn">! {voiceError}</p>}
+      {voiceError && (
+        <p className="voice-error" role="alert">
+          <span aria-hidden="true">!</span>
+          {voiceError}
+        </p>
+      )}
     </div>
   );
 }
