@@ -23,6 +23,10 @@ type Props = {
   onBack?: () => void;
 };
 
+function spokenText(reply: ChatReply): string {
+  return reply.reply_narration || reply.reply;
+}
+
 const STARTERS = [
   "Что ты умеешь?",
   "Как перевести деньги?",
@@ -282,7 +286,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
       const cancelled = res.reply.draft?.status === "CANCELLED" ? res.reply.draft : null;
       if (cancelled) updateDraft(cancelled);
       setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: cancelled ? { ...res.reply, draft: null } : res.reply }]);
-      replyText = res.reply.reply;
+      replyText = spokenText(res.reply);
       if (res.reply.draft && !cancelled) onPaymentChanged();
     } catch (err) {
       if (err instanceof ApiError && err.code === "SESSION_NOT_FOUND") setSessionId(undefined);
@@ -451,7 +455,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
                   ? (
                     <button type="button" className="voice-subtitle-reveal" aria-label="Показать ответ целиком"
                       onClick={() => setRevealedReply(lastReply.id)}>
-                      <ProgressiveSubtitle key={lastReply.id} text={subtitle.reply} full={revealedReply === lastReply.id}
+                      <ProgressiveSubtitle key={lastReply.id} text={spokenText(subtitle)} full={revealedReply === lastReply.id}
                         progress={speechProgress} preparing={speechPreparing} rate={voiceRate} />
                     </button>
                   )
@@ -491,7 +495,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
           </div>
           {subtitle && (
             <button className="btn btn-ghost voice-playback" type="button"
-              onClick={() => speaking ? stopSpeech() : void speak(subtitle.reply)}>
+              onClick={() => speaking ? stopSpeech() : void speak(spokenText(subtitle))}>
               <Icon name={speaking ? "stop" : "volume"} />
               {speaking ? "Остановить озвучивание" : "Озвучить ответ"}
             </button>
@@ -514,9 +518,20 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
           </div>
         ) : (
           <div key={m.id} className="assistant-block">
-            {m.reply.insights?.length
-              ? <ChatInsights insights={m.reply.insights} />
-              : <div className="bubble bubble-assistant">{m.reply.reply}</div>}
+            {m.reply.insights?.length ? (
+              <>
+                {m.reply.reply_narration && <div className="bubble bubble-assistant">{m.reply.reply_narration}</div>}
+                <ChatInsights insights={m.reply.insights} />
+              </>
+            ) : (
+              <div className="bubble bubble-assistant">{spokenText(m.reply)}</div>
+            )}
+            {m.reply.reply_details && (
+              <details className="reply-details">
+                <summary>Подробности</summary>
+                <div className="bubble bubble-assistant">{m.reply.reply_details}</div>
+              </details>
+            )}
             {m.reply.mode === "llm-fallback" && <p className="hint">Модель недоступна. Ответ сформирован в демо-режиме.</p>}
             {m.reply.steps.length > 0 && showSteps && <StepTimeline steps={m.reply.steps} />}
             {m.reply.draft && (

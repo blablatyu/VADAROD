@@ -14,7 +14,7 @@ from banking.services import create_demo_contact
 from common.http import ApiError, money
 from payments.services import cancel_payment, parse_amount
 
-from . import knowledge, llm, parser
+from . import knowledge, llm, narration, parser
 from .models import AgentToolEvent, ChatSession
 from .tools import run_tool
 
@@ -1413,9 +1413,11 @@ def process_message(session: ChatSession, text: str):
     result = _process_message(session, text)
     if not result["suggestions"] and not result.get("contact_form") and (result["clarification"] or not result["steps"]):
         result["suggestions"] = _dynamic_suggestions(session, text)
+    result = narration.narrate(session, text, result)
     _record_steps(session, result)
     turns = session.memory.get("turns", [])
-    session.memory["turns"] = [*turns, {"user": text[:1000], "assistant": result["reply"][:1200]}][-40:]
+    visible = result.get("reply_narration") or result["reply"]
+    session.memory["turns"] = [*turns, {"user": text[:1000], "assistant": visible[:1200]}][-40:]
     session.save(update_fields=["memory"])
     return result
 

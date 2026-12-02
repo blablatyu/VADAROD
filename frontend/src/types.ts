@@ -137,6 +137,8 @@ export type ChatReply = {
   contact_form?: { name: string };
   contact_delete?: ContactDeleteProposal;
   reply: string;
+  reply_narration?: string;
+  reply_details?: string;
   steps: Step[];
   draft: Payment | null;
   clarification: boolean;

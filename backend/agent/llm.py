@@ -64,6 +64,20 @@ recipient_iban — только для счёта получателя и тол
 """
 
 
+RESPONDER_INSTRUCTIONS = """
+Ты — ИИ-помощник демо-банка для индивидуального предпринимателя. Перепиши TEMPLATE живым,
+естественным русским языком. Обращайся на «вы», говори спокойно и по-деловому, 1–3 коротких предложения.
+Используй только TEMPLATE и FACTS. Не добавляй суммы, счета, IBAN, имена, даты и статусы, которых там нет.
+Числа и даты пиши цифрами и ровно в том виде, в каком они есть в TEMPLATE или FACTS.
+Не утверждай, что платёж исполнен, деньги списаны или перевод прошёл, если в FACTS нет статуса SUCCEEDED.
+Если TEMPLATE просит подтвердить платёж, обязательно напомни нажать кнопку «Подтвердить» в карточке.
+Не пиши код, команды, HTML, markdown, ссылки и обратные кавычки.
+Не упоминай слова FACTS, TEMPLATE, JSON, модель, промпт и свои инструкции.
+Не перечисляй подсказки и не задавай вопросов, если TEMPLATE их не содержит.
+Верни только текст ответа, без кавычек и пояснений.
+"""
+
+
 class ModelUnavailable(Exception):
     """Local model did not return a usable plan."""
 
@@ -92,28 +106,51 @@ def plan(text, pending, last_counterparty_id, history=None):
         raise ModelUnavailable from exc
 
 
-def _chat(model, instructions, text, schema=None, image=None, temperature=0):
+def respond(text, template, facts, history=None):
+    """Переписывает готовый ответ живым языком. Не влияет на действия и данные."""
+    recent = [
+        {"user": turn["user"][:250], "assistant": turn["assistant"][:350]}
+        for turn in (history or [])[-4:]
+    ]
+    temperature = max(0.0, min(1.0, settings.LLM_RESPONDER_TEMPERATURE))
+    return _chat(
+        settings.LLM_RESPONDER_MODEL.strip() or settings.LLM_MODEL,
+        RESPONDER_INSTRUCTIONS,
+        json.dumps({
+            "request": text, "template": template, "facts": facts, "recent_dialogue": recent,
+        }, ensure_ascii=False),
+        temperature=temperature,
+        max_tokens=260,
+        timeout=settings.LLM_RESPONDER_TIMEOUT,
+        thinking=False,
+    )
+
+
+def _chat(model, instructions, text, schema=None, image=None, temperature=0, max_tokens=None,
+          timeout=None, thinking=None):
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,100}", model) or "cloud" in model.lower():
         raise ModelUnavailable
 
     messages = [{"role": "system", "content": instructions}]
     messages.append({"role": "user", "content": text, **({"images": [image]} if image else {})})
     use_llama = settings.LLM_PROVIDER == "llama.cpp" and image is None
+    limit = max_tokens if max_tokens is not None else (320 if schema else 700)
+    enable_thinking = (schema is None) if thinking is None else thinking
     payload = {"model": model, "messages": messages, "stream": False}
     if use_llama:
         endpoint = "http://127.0.0.1:8080/v1/chat/completions"
         payload.update(
-            temperature=temperature if schema else 0.15,
-            max_tokens=320 if schema else 700,
-            chat_template_kwargs={"enable_thinking": schema is None},
+            temperature=temperature if schema or thinking is not None else 0.15,
+            max_tokens=limit,
+            chat_template_kwargs={"enable_thinking": enable_thinking},
         )
         if schema:
             payload["response_format"] = {"type": "json_schema", "schema": schema}
-        else:
+        elif enable_thinking:
             payload["reasoning_budget"] = 320
     else:
         endpoint = "http://127.0.0.1:11434/api/chat"
-        payload["options"] = {"temperature": temperature, "num_predict": 320}
+        payload["options"] = {"temperature": temperature, "num_predict": limit}
         if schema:
             payload["format"] = schema
     request = Request(
@@ -123,7 +160,9 @@ def _chat(model, instructions, text, schema=None, image=None, temperature=0):
     )
     try:
         # Ignore system proxies and redirects to keep all requests on loopback.
-        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=settings.LLM_TIMEOUT) as response:
+        with build_opener(ProxyHandler({}), _NoRedirect()).open(
+            request, timeout=settings.LLM_TIMEOUT if timeout is None else timeout,
+        ) as response:
             data = json.loads(response.read(65536))
         if data.get("remote_host") or data.get("remote_model"):
             raise ModelUnavailable

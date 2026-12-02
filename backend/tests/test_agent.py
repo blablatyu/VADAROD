@@ -264,7 +264,7 @@ class SpeechStatusTests(SimpleTestCase):
         self.assertEqual(speech._torch_path(path), path)
 
 
-@override_settings(LLM_PROVIDER="none")
+@override_settings(LLM_PROVIDER="none", LLM_NARRATION=False)
 class AgentFlowTests(TestCase):
     def test_contact_card_saves_directly_and_keeps_payment_context(self):
         from banking.services import search_counterparties

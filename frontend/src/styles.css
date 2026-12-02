@@ -365,6 +365,10 @@ button.settings-item:hover { background: var(--raised); }
 .bubble-assistant { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); border-radius: 17px 17px 17px 5px; }
 .bubble-user { align-self: flex-end; color: var(--text); background: var(--accent-soft); border-radius: 17px 17px 5px 17px; }
 .assistant-block { display: flex; flex-direction: column; gap: 8px; }
+.reply-details { align-self: flex-start; max-width: 94%; font-size: .8rem; color: var(--muted); }
+.reply-details summary { cursor: pointer; padding: 2px 0; user-select: none; }
+.reply-details summary:hover { color: var(--text); }
+.reply-details .bubble { margin-top: 6px; max-width: 100%; color: var(--text); }
 .insight-card { align-self: flex-start; width: min(100%, 360px); display: grid; gap: 10px; animation: appear .2s ease-out both; }
 .insight-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .insight-kicker { display: inline-flex; align-items: center; gap: 6px; font-size: .72rem; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); }

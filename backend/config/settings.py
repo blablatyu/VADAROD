@@ -62,6 +62,11 @@ LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "none")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:1.5b")
 LLM_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "30"))
 LLM_VISION_MODEL = os.environ.get("LLM_VISION_MODEL", "")
+# Живая формулировка готового ответа. Модель переписывает шаблон, но не влияет на действия.
+LLM_NARRATION = os.environ.get("LLM_NARRATION", "1").strip().lower() not in {"0", "false", "no", "off"}
+LLM_RESPONDER_MODEL = os.environ.get("LLM_RESPONDER_MODEL", "")
+LLM_RESPONDER_TIMEOUT = float(os.environ.get("LLM_RESPONDER_TIMEOUT") or "15")
+LLM_RESPONDER_TEMPERATURE = float(os.environ.get("LLM_RESPONDER_TEMPERATURE") or "0.4")
 
 # Локальный нейроголос. auto: Silero (если установлен torch и модель), затем Piper.
 VOICE_PROVIDER = os.environ.get("VOICE_PROVIDER", "auto")
