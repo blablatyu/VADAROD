@@ -132,7 +132,7 @@ class AgentFlowTests(TestCase):
     @override_settings(LLM_PROVIDER="llama.cpp")
     def test_explicit_recipient_replaces_previous_contact_without_model(self):
         self._say("Найди ООО Бета")
-        with patch("agent.llm.converse", side_effect=AssertionError("Should use banking workflow")):
+        with patch("agent.llm.plan", side_effect=AssertionError("Should use banking workflow")):
             answer = self._say("отправь 200 рублей альфа")
         self.assertIn("назначение", answer["reply"])
         self.assertIsNone(self._say("подтвердить")["draft"])
@@ -370,29 +370,26 @@ class AgentFlowTests(TestCase):
         self.assertEqual(ChatSession.objects.get(pk=self.session.pk).pending, previous)
 
     @override_settings(LLM_PROVIDER="llama.cpp")
-    def test_general_question_uses_local_model_without_replacing_payment_context(self):
+    def test_general_question_stays_out_of_scope_without_replacing_payment_context(self):
         self._say("Подготовь перевод ООО Альфа")
         previous = ChatSession.objects.get(pk=self.session.pk).pending
-        response = {"choices": [{"message": {"content": "Из-за рассеяния света в атмосфере."}}]}
-        with patch("agent.llm.build_opener") as opener:
-            opener.return_value.open.return_value = io.BytesIO(json.dumps(response).encode())
-            reply = self._say("Почему небо синее?")
-        request = opener.return_value.open.call_args.args[0]
-        self.assertEqual(request.full_url, "http://127.0.0.1:8080/v1/chat/completions")
-        self.assertEqual(json.loads(request.data)["messages"][-1]["content"], "Почему небо синее?")
-        self.assertEqual(reply["mode"], "local-llm")
+        with patch("agent.llm.plan") as model:
+            for question in ("Почему небо синее?", "Какая погода?", "Расскажи анекдот про банк", "Расскажи историю космоса"):
+                self.assertIn("банковские вопросы", self._say(question)["reply"])
+            model.assert_not_called()
         self.assertEqual(ChatSession.objects.get(pk=self.session.pk).pending, previous)
 
     @override_settings(LLM_PROVIDER="llama.cpp")
     def test_translation_question_does_not_trigger_transfer_guide(self):
-        with patch("agent.llm.converse", return_value="Money переводится как «деньги»."):
+        with patch("agent.llm.plan") as model:
             reply = self._say("Как перевести слово money?")
-        self.assertIn("деньги", reply["reply"])
+        model.assert_not_called()
+        self.assertIn("банковские вопросы", reply["reply"])
         self.assertIsNone(reply["draft"])
 
     @override_settings(LLM_PROVIDER="llama.cpp")
     def test_summary_and_period_follow_up_work_while_model_is_offline(self):
-        with patch("agent.llm.converse", side_effect=llm.ModelUnavailable):
+        with patch("agent.llm.plan", side_effect=llm.ModelUnavailable):
             self.assertIn("Поступления", self._say("Покажи сводку за год")["reply"])
             self.assertIn("Поступления", self._say("А за месяц?")["reply"])
 
@@ -409,7 +406,9 @@ class AgentFlowTests(TestCase):
             }, content_type="application/json").json()["reply"]
         request = opener.return_value.open.call_args.args[0]
         self.assertEqual(request.full_url, "http://127.0.0.1:11434/api/chat")
-        self.assertIn("format", json.loads(request.data))
+        payload = json.loads(request.data)
+        self.assertIn("format", payload)
+        self.assertIn("get_counterparties / GET /api/v1/counterparties", payload["messages"][0]["content"])
         self.assertEqual(reply["mode"], "local-llm")
         self.assertEqual(reply["draft"]["amount"], "25.00")
         self.assertEqual(reply["draft"]["status"], PaymentStatus.AWAITING_CONFIRMATION)
@@ -419,7 +418,44 @@ class AgentFlowTests(TestCase):
         response = {"message": {"content": json.dumps({"intent": "confirm_payment"})}}
         with patch("agent.llm.build_opener") as opener:
             opener.return_value.open.return_value = io.BytesIO(json.dumps(response).encode())
-            reply = self._say("Сколько денег на счетах?")
+            reply = self._say("Покажи баланс по моим счетам")
         self.assertEqual(reply["mode"], "llm-fallback")
         self.assertEqual(reply["steps"][0]["tool"], "get_accounts")
         self.assertFalse(Payment.objects.exists())
+
+    def test_both_contact_questions_use_live_profile_directory(self):
+        from banking.services import create_demo_contact
+
+        contact = create_demo_contact(20, "Мама", "900000120", "BY00TEST00000000000000000120")
+        create_demo_contact(21, "Другой профиль", "900000121", "BY00TEST00000000000000000121")
+        first = self._say("Кому я могу отправить деньги?")
+        second = self._say("Список моих контактов")
+        self.assertEqual(first["reply"], second["reply"])
+        self.assertIn("• Мама", first["reply"])
+        self.assertNotIn("Другой профиль", first["reply"])
+        self.assertEqual(first["steps"][0]["tool"], "get_counterparties")
+        self.assertIn(f"Подготовь перевод на {contact.pk}", first["suggestions"])
+        self.assertNotIn("Я отвечаю на банковские вопросы", self._say("Как дела?")["reply"])
+
+    @override_settings(LLM_PROVIDER="llama.cpp")
+    def test_transfer_to_mom_searches_before_requesting_amount_and_resumes_after_add(self):
+        before = self._balance()
+        with patch("agent.llm.plan") as model:
+            missing = self._say("Переведи деньги маме")
+            self.assertEqual(missing["contact_form"], {"name": "Мама"})
+            self.assertEqual(missing["steps"][0]["params"]["query"], "Мама")
+            self.assertIsNone(missing["draft"])
+            self._say("Добавить контакт Мама; УНП 900000120; IBAN BY00TEST00000000000000000120")
+            self.assertIn("сохранён", self._say("Сохранить контакт")["reply"])
+            resumed = self._say("Продолжить перевод")
+            self.assertIn("Получатель — Мама", resumed["reply"])
+            self.assertIn("сумму", resumed["reply"])
+            self.assertIn("назначение", self._say("30 BYN")["reply"])
+            draft = self._say("за продукты")["draft"]
+            self.assertEqual(draft["recipient_name"], "Мама")
+            self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
+            self.assertEqual(self._balance(), before)
+            found = self._say("Переведи деньги маме")
+            self.assertIn("Получатель — Мама", found["reply"])
+            self.assertNotIn("contact_form", found)
+            model.assert_not_called()
