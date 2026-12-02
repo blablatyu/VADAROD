@@ -5,6 +5,7 @@ type RecognitionEvent = { resultIndex: number; results: RecognitionResults };
 
 type RecognitionLike = {
   lang: string;
+  processLocally: boolean;
   continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
@@ -64,7 +65,8 @@ export function getRecognitionCtor(): RecognitionCtor | null {
     SpeechRecognition?: RecognitionCtor;
     webkitSpeechRecognition?: RecognitionCtor;
   };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+  const ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  return ctor && "processLocally" in ctor.prototype ? ctor : null;
 }
 
 /** Убирает слова-заполнители, которые распознавание добавляет в начало фразы. */
@@ -84,8 +86,10 @@ export function voiceErrorMessage(code: string) {
       return "Микрофон не найден. Подключите его и попробуйте снова.";
     case "no-speech":
       return "Не услышал голос. Нажмите на микрофон и повторите.";
+    case "language-not-supported":
+      return "Русский язык недоступен для локального распознавания в этом браузере. Введите запрос текстом.";
     case "network":
-      return "Распознавание речи недоступно без сети. Проверьте подключение.";
+      return "Локальное распознавание сейчас недоступно. Введите запрос текстом.";
     case "aborted":
       return "";
     default:
@@ -96,10 +100,11 @@ export function voiceErrorMessage(code: string) {
 export function startVoiceInput(handlers: VoiceInputHandlers): RecognitionLike | null {
   const Ctor = getRecognitionCtor();
   if (!Ctor) {
-    handlers.onError("Голосовой ввод недоступен в этом браузере. Введите запрос текстом.");
+    handlers.onError("Локальный голосовой ввод недоступен в этом браузере. Введите запрос текстом.");
     return null;
   }
   const rec = new Ctor();
+  rec.processLocally = true;
   rec.lang = "ru-RU";
   rec.continuous = false;
   rec.interimResults = true;

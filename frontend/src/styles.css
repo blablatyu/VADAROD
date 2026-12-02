@@ -202,6 +202,12 @@ svg { width: 1.25rem; height: 1.25rem; display: block; flex-shrink: 0; }
 .chat { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .chat-heading { margin-bottom: 15px; }
 .chat-heading .page-title { margin-bottom: 0; }
+.contact-form, .directory-contact { display: grid; gap: 8px; margin-block: 8px; }
+.contact-form label { display: grid; gap: 3px; font-size: .8rem; }
+.contact-form input, .contact-search { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); }
+.contact-search { margin-block: 6px 10px; }
+.directory-contact small { color: var(--muted); overflow-wrap: anywhere; }
+.directory-contact > .chip { justify-self: start; }
 .clear-chat-button { width: 36px; height: 36px; margin-left: auto; }
 .clear-chat-button svg { width: 17px; height: 17px; }
 .app:has(.clear-chat-dialog[open])::after {

@@ -6,9 +6,10 @@ from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from django.conf import settings
+from . import knowledge
 
 INTENTS = (
-    "BALANCE", "TRANSACTIONS", "FIND_COUNTERPARTY", "PREPARE_PAYMENT",
+    "BALANCE", "TRANSACTIONS", "SUMMARY", "CONTACTS", "FIND_COUNTERPARTY", "PREPARE_PAYMENT",
     "REPEAT_PAYMENT", "FORECAST", "PAYMENT_STATUS", "EXPLAIN", "WHY_REJECTED",
     "GREETING", "HELP", "UNKNOWN", "FOLLOW_UP", "DEAL_UNSUPPORTED", "CALENDAR_UNSUPPORTED",
 )
@@ -67,9 +68,13 @@ def configured():
 
 
 def plan(text, pending, last_counterparty_id, history=None):
-    content = _chat(settings.LLM_MODEL, INSTRUCTIONS, json.dumps({
+    recent = [
+        {"user": turn["user"][:250], "assistant": turn["assistant"][:350]}
+        for turn in (history or [])[-4:]
+    ]
+    content = _chat(settings.LLM_MODEL, INSTRUCTIONS + "\nСправочник банковских сценариев:\n" + knowledge.planner_guide(), json.dumps({
         "message": text, "pending": pending, "last_counterparty_id": last_counterparty_id,
-        "recent_dialogue": history or [],
+        "recent_dialogue": recent,
     }, ensure_ascii=False), schema=SCHEMA)
     try:
         return _validate(json.loads(content))
@@ -77,24 +82,25 @@ def plan(text, pending, last_counterparty_id, history=None):
         raise ModelUnavailable from exc
 
 
-def _chat(model, instructions, text, schema=None, image=None, temperature=0, history=None):
+def _chat(model, instructions, text, schema=None, image=None, temperature=0):
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,100}", model) or "cloud" in model.lower():
         raise ModelUnavailable
 
     messages = [{"role": "system", "content": instructions}]
-    for turn in (history or [])[-6:]:
-        messages.extend((
-            {"role": "user", "content": turn["user"][:360]},
-            {"role": "assistant", "content": turn["assistant"][:450]},
-        ))
     messages.append({"role": "user", "content": text, **({"images": [image]} if image else {})})
     use_llama = settings.LLM_PROVIDER == "llama.cpp" and image is None
     payload = {"model": model, "messages": messages, "stream": False}
     if use_llama:
         endpoint = "http://127.0.0.1:8080/v1/chat/completions"
-        payload.update(temperature=temperature, max_tokens=320, chat_template_kwargs={"enable_thinking": False})
+        payload.update(
+            temperature=temperature if schema else 0.15,
+            max_tokens=320 if schema else 700,
+            chat_template_kwargs={"enable_thinking": schema is None},
+        )
         if schema:
             payload["response_format"] = {"type": "json_schema", "schema": schema}
+        else:
+            payload["reasoning_budget"] = 320
     else:
         endpoint = "http://127.0.0.1:11434/api/chat"
         payload["options"] = {"temperature": temperature, "num_predict": 320}
@@ -113,24 +119,15 @@ def _chat(model, instructions, text, schema=None, image=None, temperature=0, his
             raise ModelUnavailable
         message = data["choices"][0]["message"] if use_llama else data["message"]
         content = message["content"]
-        if not isinstance(content, str) or not content.strip():
+        if not isinstance(content, str):
+            raise ModelUnavailable
+        if use_llama:
+            content = re.sub(r"<think>.*?(?:</think>|$)", "", content, flags=re.DOTALL)
+        if not content.strip():
             raise ModelUnavailable
         return content.strip()
     except (OSError, URLError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ModelUnavailable from exc
-
-
-def converse(text, history=None):
-    return _chat(
-        settings.LLM_MODEL,
-        "Ты русскоязычный помощник в приложении СберБизнес. Отвечай по сути и на обычные вопросы: "
-        "объясняй, считай, помогай с текстом. Начинай с ответа, без представления. Используй естественный русский. "
-        "Формулируй кратко и удобно для озвучки: без markdown, эмодзи и технических кодов. "
-        "Если вопрос двусмысленный, задай один конкретный вопрос. Если не уверен в факте, скажи об этом. "
-        "Используй прошлые сообщения как контекст. Не выдумывай данные пользователя и не утверждай, "
-        "что выполнил банковскую операцию. Все банковские операции в приложении тестовые.",
-        text, temperature=0.55, history=history,
-    )[:800]
 
 
 def _validate(result):
