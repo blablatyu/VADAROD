@@ -433,6 +433,11 @@ button.settings-item:hover { background: var(--raised); }
 .payments-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 15px; }
 .payments-actions .btn { min-height: 46px; padding-inline: 8px; }
 .draft-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.draft-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.badge-kind {
+  display: inline-flex; padding: 5px 8px; color: var(--text); background: var(--raised);
+  border: 1px solid var(--border); border-radius: 999px; font-size: .65rem; font-weight: 650; white-space: nowrap;
+}
 .status { font-size: .73rem; font-weight: 650; }
 .status-awaiting_confirmation, .check-warn { color: var(--warn); }
 .status-succeeded, .check-ok { color: var(--accent); }

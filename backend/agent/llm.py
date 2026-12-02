@@ -10,7 +10,7 @@ from . import knowledge
 
 INTENTS = (
     "BALANCE", "TRANSACTIONS", "SUMMARY", "CONTACTS", "FIND_COUNTERPARTY", "PREPARE_PAYMENT",
-    "REPEAT_PAYMENT", "FORECAST", "PAYMENT_STATUS", "EXPLAIN", "WHY_REJECTED",
+    "INTERNAL_TRANSFER", "REPEAT_PAYMENT", "FORECAST", "PAYMENT_STATUS", "EXPLAIN", "WHY_REJECTED",
     "LIST_PAYMENTS", "EDIT_PAYMENT", "DELETE_CONTACT",
     "GREETING", "HELP", "UNKNOWN", "FOLLOW_UP", "DEAL_UNSUPPORTED", "CALENDAR_UNSUPPORTED",
 )
@@ -20,6 +20,8 @@ TEXT_FIELDS = {
     "payment_id": 40,
     "account_iban": 34,
     "recipient_iban": 28,
+    "source_account_query": 80,
+    "target_account_query": 80,
     "amount": 24,
     "currency": 3,
     "purpose": 200,
@@ -39,7 +41,9 @@ SCHEMA = {
 INSTRUCTIONS = """
 Разбери сообщение пользователя для демо-банка. Верни только план по схеме JSON.
 BALANCE — остаток, TRANSACTIONS — поиск операций, FIND_COUNTERPARTY — реквизиты,
-PREPARE_PAYMENT — подготовить новый черновик, REPEAT_PAYMENT — взять сумму и получателя
+PREPARE_PAYMENT — подготовить черновик внешнему получателю, INTERNAL_TRANSFER — перевод
+между собственными счетами клиента (source_account_query и target_account_query),
+REPEAT_PAYMENT — взять сумму и получателя
 из последней исходящей операции, FORECAST — оценить будущий остаток или достаточность,
 PAYMENT_STATUS — статус, EXPLAIN — объяснить последний результат, WHY_REJECTED — причина отказа,
 LIST_PAYMENTS — список последних платежей и черновиков, EDIT_PAYMENT — изменить существующий

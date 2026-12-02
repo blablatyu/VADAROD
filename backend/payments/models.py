@@ -14,6 +14,11 @@ class PaymentStatus(models.TextChoices):
     CANCELLED = "CANCELLED", "Отменён"
 
 
+class PaymentKind(models.TextChoices):
+    EXTERNAL = "EXTERNAL", "Платёж контрагенту"
+    INTERNAL = "INTERNAL", "Между своими счетами"
+
+
 ALLOWED_TRANSITIONS = {
     PaymentStatus.DRAFT: {PaymentStatus.AWAITING_CONFIRMATION, PaymentStatus.CANCELLED},
     PaymentStatus.AWAITING_CONFIRMATION: {PaymentStatus.PROCESSING, PaymentStatus.CANCELLED},
@@ -32,7 +37,11 @@ class Payment(models.Model):
     id = models.CharField(max_length=40, primary_key=True, default=new_payment_id)
     client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="payments")
     account_iban = models.CharField(max_length=34)
-    counterparty = models.ForeignKey(Counterparty, on_delete=models.PROTECT, related_name="payments")
+    # Внутренний перевод не связан с контрагентом: получатель — собственный счёт клиента.
+    kind = models.CharField(max_length=10, choices=PaymentKind.choices, default=PaymentKind.EXTERNAL)
+    counterparty = models.ForeignKey(
+        Counterparty, on_delete=models.PROTECT, related_name="payments", null=True, blank=True,
+    )
     recipient_name = models.CharField(max_length=200)
     recipient_unp = models.CharField(max_length=20)
     recipient_iban = models.CharField(max_length=34)

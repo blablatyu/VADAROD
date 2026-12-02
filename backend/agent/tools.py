@@ -117,6 +117,30 @@ def _prepare_payment(args, ctx):
     return {"draft": draft}
 
 
+def _validate_internal_transfer(args, ctx):
+    checks, _ = payments.validate_internal_transfer(
+        args["client_id"],
+        args["account_iban"],
+        args["target_account_iban"],
+        args["amount"],
+        args["currency"],
+        args.get("purpose", ""),
+    )
+    return {"valid": not any(c["level"] == "error" for c in checks), "checks": checks}
+
+
+def _prepare_internal_transfer(args, ctx):
+    draft = payments.prepare_internal_transfer(
+        args["client_id"],
+        args["account_iban"],
+        args["target_account_iban"],
+        args["amount"],
+        args["currency"],
+        args.get("purpose", ""),
+    )
+    return {"draft": draft}
+
+
 def _get_payment_status(args, ctx):
     return {"payment": payments.get_payment(args["payment_id"], args["client_id"])}
 
@@ -172,6 +196,16 @@ SPECS = {
         _prepare_payment, False, "Создать черновик платежа (без списания)",
         {"client_id": ("int", True), "account_iban": ("iban", True), "counterparty_id": ("str", True),
          "amount": ("str", True), "currency": ("str", True), "recipient_iban": ("iban", False), "purpose": ("str", False)},
+    ),
+    "validate_internal_transfer": (
+        _validate_internal_transfer, True, "Проверить перевод между своими счетами (без создания)",
+        {"client_id": ("int", True), "account_iban": ("iban", True), "target_account_iban": ("iban", True),
+         "amount": ("str", True), "currency": ("str", True), "purpose": ("str", False)},
+    ),
+    "prepare_internal_transfer": (
+        _prepare_internal_transfer, False, "Создать черновик перевода между своими счетами (без списания)",
+        {"client_id": ("int", True), "account_iban": ("iban", True), "target_account_iban": ("iban", True),
+         "amount": ("str", True), "currency": ("str", True), "purpose": ("str", False)},
     ),
     "get_payment_status": (
         _get_payment_status, True, "Получить статус платежа",

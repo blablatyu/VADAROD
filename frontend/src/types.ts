@@ -56,8 +56,9 @@ export type Payment = {
   status: PaymentStatus;
   status_label: string;
   client_id: number;
+  kind: "EXTERNAL" | "INTERNAL";
   account_iban: string;
-  counterparty_id: string;
+  counterparty_id: string | null;
   recipient_name: string;
   recipient_unp: string;
   recipient_iban: string;

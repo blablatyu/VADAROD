@@ -19,6 +19,7 @@ const draft: Payment = {
   status: "AWAITING_CONFIRMATION",
   status_label: "Ожидает подтверждения",
   client_id: 20,
+  kind: "EXTERNAL",
   account_iban: "BY02BPSB30121962750139330010",
   counterparty_id: "CP-001",
   recipient_name: "ООО Альфа",
@@ -38,7 +39,27 @@ const draft: Payment = {
 
 afterEach(() => vi.restoreAllMocks());
 
+const internalDraft: Payment = {
+  ...draft,
+  kind: "INTERNAL",
+  counterparty_id: null,
+  recipient_name: "Mir",
+  recipient_unp: "",
+  recipient_iban: secondAccount,
+  purpose: "Перевод между своими счетами",
+};
+
 describe("DraftCard", () => {
+  it("renders an internal transfer as own accounts without a UNP", () => {
+    render(<DraftCard clientId={20} draft={internalDraft} onUpdate={() => {}} />);
+
+    expect(screen.getByText("Между счетами")).toBeInTheDocument();
+    expect(screen.getByText("Счёт зачисления")).toBeInTheDocument();
+    expect(screen.getByText("Mir")).toBeInTheDocument();
+    expect(screen.queryByText("УНП")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Подтвердить" })).toBeInTheDocument();
+  });
+
   it("does not call the confirm endpoint without an explicit click", () => {
     const confirm = vi.spyOn(api, "confirm");
     render(<DraftCard clientId={20} draft={draft} onUpdate={() => {}} />);

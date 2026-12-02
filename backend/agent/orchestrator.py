@@ -155,11 +155,98 @@ def assistant_status(session=None):
     }
 
 
+_ACCOUNT_NAME_STOPWORDS = {
+    "карта", "карты", "карту", "карте", "картой", "картою", "счет", "счета", "счету",
+    "счетом", "счете", "счетов", "счетам", "мой", "моя", "мое", "моей", "моего", "мою",
+    "свой", "своя", "свое", "своей", "своего", "свою", "рубль", "рублей", "рубля", "руб",
+    "byn", "бел", "на", "с", "со", "за",
+    "перевод", "перевода", "переводу", "платеж", "платежа", "платежу",
+    "оплата", "оплаты", "оплату", "документ", "документа", "поручение", "реквизиты",
+}
+_TRANSLIT = str.maketrans({
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
+    "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
+    "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "h", "ц": "ts",
+    "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu",
+    "я": "ya",
+})
+_ACCOUNT_ALIASES = {
+    "виза": "visa", "визу": "visa", "визы": "visa", "визой": "visa", "визе": "visa",
+    "мир": "mir", "миру": "mir", "мира": "mir", "миром": "mir", "мире": "mir",
+    "мастеркард": "mastercard", "мастеркарду": "mastercard", "мастеркарда": "mastercard",
+    "белкарт": "belkart", "белкарту": "belkart", "белкарта": "belkart",
+}
+_ACCOUNT_NAME_SUFFIXES = (
+    "ами", "ями", "ого", "ому", "ыми", "ими", "ей", "ой", "ом", "ем", "ах", "ях", "ый",
+    "ий", "ая", "яя", "ое", "ее", "ые", "ие", "ую", "юю", "а", "я", "у", "ю", "ы", "и", "е", "о",
+)
+
+
+def _account_name_forms(value):
+    normalized = parser._norm(value)
+    words = [
+        word for word in re.findall(r"[a-zа-я0-9\-]+", normalized)
+        if word not in _ACCOUNT_NAME_STOPWORDS
+    ]
+    if not words:
+        return set()
+    bases = {" ".join(words), *words}
+    forms = set()
+    for base in bases:
+        variants = {
+            base,
+            base.translate(_TRANSLIT),
+            _ACCOUNT_ALIASES.get(base, base),
+        }
+        for variant in list(variants):
+            for suffix in _ACCOUNT_NAME_SUFFIXES:
+                if variant.endswith(suffix) and len(variant) - len(suffix) >= 3:
+                    variants.add(variant[:-len(suffix)])
+                    break
+        forms.update(variants)
+    return {form for form in forms if form}
+
+
+def _account_matches(account, query):
+    normalized = parser._norm(query).strip(" .,!?;:«»\"'")
+    if normalized in {"основной", "основного", "основному", "основным", "primary"}:
+        if account.get("is_primary"):
+            return True
+    if re.fullmatch(r"\d{3,4}", normalized):
+        return account["iban"].endswith(normalized)
+    query_forms = _account_name_forms(normalized)
+    name_forms = _account_name_forms(account.get("name") or "")
+    display_forms = _account_name_forms(account.get("display_name") or "")
+    return bool(query_forms & (name_forms | display_forms))
+
+
+def _account_label(account):
+    return f"{account.get('display_name') or 'Счёт'} (…{account['iban'][-4:]})"
+
+
+def _available_accounts(accounts):
+    return ", ".join(_account_label(account) for account in accounts) or "счетов нет"
+
+
+def _match_accounts_by_name(accounts, query):
+    matches = [account for account in accounts if _account_matches(account, query)]
+    if len(matches) == 1:
+        return matches[0], None
+    if matches:
+        names = ", ".join(_account_label(account) for account in matches)
+        return None, f"Названию «{query}» соответствует несколько счетов: {names}. Уточните IBAN или последние 4 цифры."
+    return None, (
+        f"Счёт «{query}» не найден среди ваших счетов. Доступны: {_available_accounts(accounts)}. "
+        "Для перевода внешнему получателю используйте контакт из справочника."
+    )
+
+
 def _account_match(accounts, intent):
     full_iban = intent.get("account_iban")
     hint = intent.get("account_hint")
     ordinal = intent.get("account_ordinal")
-    if not full_iban and not hint and not ordinal:
+    name_query = intent.get("source_account_query")
+    if not full_iban and not hint and not ordinal and not name_query:
         return None, None
     if full_iban:
         matches = [account for account in accounts if account["iban"] == full_iban]
@@ -167,17 +254,18 @@ def _account_match(accounts, intent):
     elif hint:
         matches = [account for account in accounts if account["iban"].endswith(hint)]
         label = f"…{hint}"
-    else:
+    elif ordinal:
         if 1 <= ordinal <= len(accounts):
             return accounts[ordinal - 1], None
-        available = ", ".join(account["iban"] for account in accounts) or "счетов нет"
-        return None, f"Счёта №{ordinal} нет среди ваших счетов. Доступны: {available}."
+        return None, f"Счёта №{ordinal} нет среди ваших счетов. Доступны: {_available_accounts(accounts)}."
+    else:
+        return _match_accounts_by_name(accounts, name_query)
     if len(matches) == 1:
         return matches[0], None
-    available = ", ".join(account["iban"] for account in accounts) or "счетов нет"
     if matches:
-        return None, f"По номеру {label} подходит несколько счетов. Уточните полный IBAN. Доступны: {available}."
-    return None, f"Счёт {label} не найден среди ваших счетов. Доступны: {available}."
+        names = ", ".join(_account_label(account) for account in matches)
+        return None, f"По номеру {label} подходит несколько счетов: {names}. Уточните полный IBAN."
+    return None, f"Счёт {label} не найден среди ваших счетов. Доступны: {_available_accounts(accounts)}."
 
 
 def _reply(text, steps=None, draft=None, clarification=False, error=None, insights=None):
@@ -198,6 +286,14 @@ def _dynamic_suggestions(session, text):
     """Подсказки под текущий запрос и состояние диалога, а не общий список."""
     pending = session.pending or {}
     awaiting = pending.get("_awaiting")
+    if pending.get("intent") == "INTERNAL_TRANSFER" and awaiting:
+        options = {
+            "amount": ["100 BYN", "Отменить"],
+            "target": ["Отменить"],
+            "source": ["Отменить"],
+        }
+        if awaiting in options:
+            return options[awaiting]
     if pending.get("intent") in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"} and awaiting:
         options = {
             "recipient": ["Покажи контакты", "Добавить контакт", "Отменить"],
@@ -567,7 +663,7 @@ def _offer_contact(intent, steps):
     return result
 
 
-def handle_prepare(session, intent, steps, counterparty=None):
+def handle_prepare(session, intent, steps, counterparty=None, accounts=None):
     parsed_amount = None
     currency = intent["currency"] or settings.DEMO_CURRENCY
     if intent["amount"] is not None:
@@ -612,11 +708,12 @@ def handle_prepare(session, intent, steps, counterparty=None):
                       steps, clarification=True)
     amount = intent["amount"]
 
-    s = run_tool("get_accounts", {"client_id": session.client_id}, "Получаю счета клиента")
-    steps.append(s)
-    if not _ok(s):
-        return _reply(f"Не удалось получить счета: {s['error']}", steps, error=s["error"])
-    accounts = s["result"]["accounts"]
+    if accounts is None:
+        s = run_tool("get_accounts", {"client_id": session.client_id}, "Получаю счета клиента")
+        steps.append(s)
+        if not _ok(s):
+            return _reply(f"Не удалось получить счета: {s['error']}", steps, error=s["error"])
+        accounts = s["result"]["accounts"]
 
     selected, account_error = _account_match(accounts, intent)
     if account_error:
@@ -702,6 +799,198 @@ def handle_prepare(session, intent, steps, counterparty=None):
     if warnings:
         text += "\n\n! " + "\n! ".join(warnings)
     text += "\n\nПроверьте карточку и подтвердите или отмените платёж."
+    return _reply(text, steps, draft=draft)
+
+
+def _account_choice_suggestions(accounts, exclude_iban=None, prefix="На карту"):
+    values = [
+        f"{prefix} {account.get('name') or account['iban'][-4:]}"
+        for account in accounts if account["iban"] != exclude_iban
+    ]
+    return [*values[:3], "Отменить"]
+
+
+def handle_internal_transfer(session, intent, steps):
+    parsed_amount = None
+    currency = intent["currency"] or settings.DEMO_CURRENCY
+    if intent["amount"] is not None:
+        try:
+            parsed_amount = parse_amount(intent["amount"])
+        except ApiError as exc:
+            intent["_awaiting"] = "amount"
+            return _reply(exc.message, steps, clarification=True, error=exc.code)
+        if currency != settings.DEMO_CURRENCY:
+            intent.update(amount=None, currency=None, _awaiting="amount")
+            return _reply(
+                f"Демо-переводы доступны в {settings.DEMO_CURRENCY}. Введите сумму в этой валюте.",
+                steps, clarification=True, error="UNSUPPORTED_CURRENCY",
+            )
+        if parsed_amount > settings.PAYMENT_LIMIT:
+            intent.update(amount=None, _awaiting="amount")
+            return _reply(
+                f"Сумма {money(parsed_amount)} {currency} превышает лимит "
+                f"{money(settings.PAYMENT_LIMIT)} {currency}. Введите меньшую сумму.",
+                steps, clarification=True, error="LIMIT_EXCEEDED",
+            )
+
+    s = run_tool("get_accounts", {"client_id": session.client_id}, "Получаю счета клиента")
+    steps.append(s)
+    if not _ok(s):
+        return _reply(f"Не удалось получить счета: {s['error']}", steps, error=s["error"])
+    accounts = s["result"]["accounts"]
+    if len(accounts) < 2:
+        return _reply("Для перевода между своими счетами нужно минимум два счёта.", steps)
+
+    source, account_error = _account_match(accounts, intent)
+    if account_error:
+        intent["_awaiting"] = "source"
+        result = _reply(f"Перевод не создан. {account_error}", steps, clarification=True, error="INVALID_ACCOUNT")
+        result["suggestions"] = _account_choice_suggestions(accounts, prefix="С карты")
+        return result
+
+    target = None
+    target_query = intent.get("target_account_query")
+    if target_query:
+        target, target_error = _match_accounts_by_name(accounts, target_query)
+        if target_error:
+            # «с карты Visa на маму»: без слова «карта» адресат может быть контактом.
+            if not intent.get("target_account_explicit"):
+                fallback = {
+                    **intent, "intent": "PREPARE_PAYMENT", "counterparty_query": target_query,
+                    "target_account_query": None,
+                }
+                return handle_prepare(session, fallback, steps, accounts=accounts)
+            intent["_awaiting"] = "target"
+            result = _reply(f"Перевод не создан. {target_error}", steps, clarification=True, error="INVALID_TARGET_ACCOUNT")
+            result["suggestions"] = _account_choice_suggestions(accounts, source["iban"] if source else None)
+            return result
+
+    if source is None:
+        primary = next((account for account in accounts if account.get("is_primary")), None)
+        if primary and (target is None or primary["iban"] != target["iban"]):
+            source = primary
+        else:
+            others = [
+                account for account in accounts
+                if target is None or account["iban"] != target["iban"]
+            ]
+            if len(others) == 1:
+                source = others[0]
+            else:
+                intent["_awaiting"] = "source"
+                result = _reply(
+                    "С какого из ваших счетов списать перевод? "
+                    f"Доступны: {_available_accounts(others)}.",
+                    steps, clarification=True,
+                )
+                result["suggestions"] = _account_choice_suggestions(
+                    accounts, target["iban"] if target else None, prefix="С карты",
+                )
+                return result
+
+    if target is None:
+        others = [account for account in accounts if account["iban"] != source["iban"]]
+        if len(others) == 1:
+            target = others[0]
+        else:
+            intent["_awaiting"] = "target"
+            result = _reply(
+                "На какой из ваших счетов зачислить перевод? "
+                f"Доступны: {_available_accounts(others)}.",
+                steps, clarification=True,
+            )
+            result["suggestions"] = _account_choice_suggestions(accounts, source["iban"])
+            return result
+
+    if source["iban"] == target["iban"]:
+        intent["_awaiting"] = "target"
+        result = _reply(
+            "Счёт списания и зачисления совпадают. Выберите другой счёт для зачисления.",
+            steps, clarification=True, error="SAME_ACCOUNT",
+        )
+        result["suggestions"] = _account_choice_suggestions(accounts, source["iban"])
+        return result
+
+    if parsed_amount is None:
+        intent["_awaiting"] = "amount"
+        return _reply(
+            f"Перевод {_account_label(source)} → {_account_label(target)}. "
+            f"Введите сумму в {settings.DEMO_CURRENCY}, например «300» или «300,50».",
+            steps, clarification=True,
+        )
+
+    b = run_tool(
+        "get_balance",
+        {"client_id": session.client_id, "account_iban": source["iban"]},
+        "Проверяю остаток счёта списания",
+    )
+    steps.append(b)
+    if not _ok(b):
+        return _reply(f"Не удалось проверить счёт списания: {b['error']}", steps, error=b["error_code"])
+    if b["result"]["balance"] is None:
+        available = ", ".join(
+            _account_label(account) for account in accounts if account.get("balance") is not None
+        ) or "нет счетов с данными"
+        return _reply(
+            f"По счёту {_account_label(source)} нет данных об остатке. Выберите другой счёт: {available}.",
+            steps, clarification=True, error="ACCOUNT_UNAVAILABLE",
+        )
+
+    base = {
+        "client_id": session.client_id,
+        "account_iban": source["iban"],
+        "target_account_iban": target["iban"],
+        "amount": intent["amount"],
+        "currency": currency,
+        "purpose": intent["purpose"],
+    }
+    v = run_tool("validate_internal_transfer", base, "Проверяю перевод между счетами")
+    steps.append(v)
+    if not _ok(v):
+        return _reply(f"Проверка не пройдена: {v['error']}", steps, error=v["error_code"])
+    blocking = [check for check in v["result"]["checks"] if check["level"] == "error"]
+    if blocking:
+        first = blocking[0]
+        session.last_error_code = first["code"]
+        session.last_error_message = first["message"]
+        session.save(update_fields=["last_error_code", "last_error_message"])
+        message = first["message"]
+        if first["code"] in {"SAME_ACCOUNT", "INVALID_TARGET_ACCOUNT"}:
+            intent["_awaiting"] = "target"
+            message += "\nДоступны: " + _available_accounts(accounts)
+            clarification = True
+        elif first["code"] in {"INSUFFICIENT_FUNDS", "LIMIT_EXCEEDED", "UNSUPPORTED_CURRENCY"}:
+            intent["_awaiting"] = "amount"
+            clarification = True
+        else:
+            clarification = False
+        return _reply(f"Перевод не создан. {message}", steps, error=first["code"], clarification=clarification)
+
+    p = run_tool("prepare_internal_transfer", base, "Создаю черновик перевода (без списания)")
+    steps.append(p)
+    if not _ok(p):
+        session.last_error_code = p["error_code"] or ""
+        session.last_error_message = p["error"] or ""
+        session.save(update_fields=["last_error_code", "last_error_message"])
+        return _reply(f"Черновик не создан: {p['error']}", steps, error=p["error_code"])
+
+    draft = p["result"]["draft"]
+    session.last_payment_id = draft["id"]
+    session.last_counterparty_id = ""
+    session.last_error_code = ""
+    session.last_error_message = ""
+    session.save(update_fields=["last_payment_id", "last_counterparty_id", "last_error_code", "last_error_message"])
+    warnings = [check["message"] for check in draft.get("checks", []) if check["level"] == "warn"]
+    text = (
+        f"Черновик перевода между своими счетами {draft['id']} готов, но деньги не списаны.\n"
+        f"Списание: {_account_label(source)}.\n"
+        f"Зачисление: {_account_label(target)}.\n"
+        f"Сумма: {draft['amount']} {draft['currency']}.\n"
+        f"Назначение: {draft['purpose'] or 'не указано'}."
+    )
+    if warnings:
+        text += "\n\n! " + "\n! ".join(warnings)
+    text += "\n\nПроверьте карточку и подтвердите или отмените перевод."
     return _reply(text, steps, draft=draft)
 
 
@@ -990,6 +1279,8 @@ def _dispatch(session, intent):
         return handle_find(session, intent, steps)
     if kind == "PREPARE_PAYMENT":
         return handle_prepare(session, intent, steps)
+    if kind == "INTERNAL_TRANSFER":
+        return handle_internal_transfer(session, intent, steps)
     if kind == "PAYMENT_STATUS":
         return handle_status(session, intent, steps)
     if kind == "LIST_PAYMENTS":
@@ -1006,17 +1297,45 @@ def _dispatch(session, intent):
 
 
 _CONTEXT_INTENTS = {
-    "PREPARE_PAYMENT", "REPEAT_PAYMENT", "EDIT_PAYMENT", "FIND_COUNTERPARTY", "TRANSACTIONS", "FORECAST",
+    "PREPARE_PAYMENT", "INTERNAL_TRANSFER", "REPEAT_PAYMENT", "EDIT_PAYMENT",
+    "FIND_COUNTERPARTY", "TRANSACTIONS", "FORECAST",
 }
 _PERIOD_INTENTS = {"TRANSACTIONS", "FORECAST", "SUMMARY"}
 
 
 def _continue_request(text, intent, pending):
-    if not pending or intent["intent"] not in {"FOLLOW_UP", "UNKNOWN", "FIND_COUNTERPARTY"}:
+    if not pending:
+        return intent
+    internal_follow_up = (
+        pending.get("intent") == "INTERNAL_TRANSFER"
+        and intent["intent"] in {"FOLLOW_UP", "UNKNOWN", "FIND_COUNTERPARTY", "PREPARE_PAYMENT", "INTERNAL_TRANSFER"}
+        and not intent.get("counterparty_query")
+        and not intent.get("counterparty_id")
+    )
+    if not internal_follow_up and intent["intent"] not in {"FOLLOW_UP", "UNKNOWN", "FIND_COUNTERPARTY"}:
         return intent
     if intent["intent"] == "FIND_COUNTERPARTY" and re.search(r"найди|реквизит|покажи|кто", parser._norm(text)):
         return intent
     extra = {key: value for key, value in intent.items() if key != "intent" and value}
+    if pending.get("intent") == "INTERNAL_TRANSFER":
+        awaiting = pending.get("_awaiting")
+        if awaiting == "amount" and not extra.get("amount"):
+            normalized = parser._norm(text).strip()
+            mistyped_amount = re.fullmatch(r"([0-9]+(?:[.,][0-9]{1,2})?)\s*п", normalized)
+            if mistyped_amount:
+                extra["amount"] = mistyped_amount[1].replace(",", ".")
+            elif re.fullmatch(r"[-−]?\d+(?:[.,]\d{1,2})?", normalized):
+                extra["amount"] = normalized.replace(",", ".")
+        if awaiting in {"source", "target"} and not extra.get("source_account_query") and not extra.get("target_account_query"):
+            candidate = parser._bare_name(text)
+            if candidate:
+                key = "source_account_query" if awaiting == "source" else "target_account_query"
+                extra[key] = candidate
+        if text.lower().startswith("за "):
+            extra["purpose"] = text[3:].strip(" .!?")[:200]
+        extra.pop("counterparty_query", None)
+        extra.pop("counterparty_id", None)
+        return {**pending, **extra}
     if pending.get("_awaiting") in {"amount", "purpose"} and intent["intent"] == "UNKNOWN" and not extra.get("amount"):
         mistyped_amount = re.fullmatch(r"([0-9]+(?:[.,][0-9]{1,2})?)\s*п", parser._norm(text))
         if mistyped_amount:
@@ -1238,7 +1557,7 @@ def _process_message(session: ChatSession, text: str):
         or re.fullmatch(r"почему (?:ты )?так решил|как (?:ты )?посчитал", normalized)
         or re.fullmatch(r"(?:покажи|найди|оцени)(?: мне)? (?:(?:последн\w*|крайн\w*) )?(?:операци\w*(?: .+)?|(?:историю|прогноз)(?: за .+)?)", normalized)
         or rules["intent"] == "HELP" and re.fullmatch(r"что (?:ты )?(?:умеешь|можешь)|справка|помощь", normalized)
-        or rules["intent"] == "PREPARE_PAYMENT" and rules["amount"] is not None
+        or rules["intent"] in {"PREPARE_PAYMENT", "INTERNAL_TRANSFER"} and rules["amount"] is not None
     )
     pending_detail = pending and not other_topic and (
         rules["amount"] is not None or len(normalized.split()) <= 5
@@ -1247,6 +1566,7 @@ def _process_message(session: ChatSession, text: str):
         return _reply(OUT_OF_SCOPE_TEXT)
     known_local_workflow = rules["intent"] in {
         "REPEAT_PAYMENT", "EXPLAIN", "WHY_REJECTED", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS",
+        "INTERNAL_TRANSFER",
     } or bool(rules.get("account_hint")) or bool(rules.get("account_ordinal")) or (
         settings.LLM_PROVIDER == "llama.cpp"
         and (rules["intent"] != "UNKNOWN" or summary_requested or period_follow_up)
@@ -1267,7 +1587,7 @@ def _process_message(session: ChatSession, text: str):
         if days:
             intent = {**previous_period, "days": days}
     if rules["intent"] in {
-        "CONTACTS", "HELP", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS",
+        "CONTACTS", "HELP", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS", "INTERNAL_TRANSFER",
     } or parser.PHONE_RE.search(text) or (
         rules["intent"] == "PREPARE_PAYMENT" and intent["intent"] != "PREPARE_PAYMENT"
         and (rules["counterparty_query"] or rules["counterparty_id"])

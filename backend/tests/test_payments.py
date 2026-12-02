@@ -6,7 +6,7 @@ from banking.models import Account, BankTransaction
 from banking.seed import load_seed
 from common.http import ApiError
 from payments import services
-from payments.models import Payment, PaymentStatus
+from payments.models import Payment, PaymentKind, PaymentStatus
 
 ALFA_ACCOUNT = "BY02BPSB30121962750139330010"
 SECOND_ACCOUNT = "BY03BPSB30121692710539330020"
@@ -203,6 +203,139 @@ class PaymentFlowTests(TestCase):
         self.assertEqual(BankTransaction.objects.count(), self.base_tx)
         events = [e["event"] for e in services.payment_audit(payment["id"], CLIENT_20)]
         self.assertIn("CONFIRM_VALIDATION_FAILED", events)
+
+
+class InternalTransferTests(TestCase):
+    def setUp(self):
+        load_seed()
+        self.base_tx = BankTransaction.objects.count()
+
+    def _balance(self, iban):
+        return Account.objects.get(client_id=CLIENT_20, iban=iban).balance
+
+    def _prepare(self, amount="100", source=ALFA_ACCOUNT, target=SECOND_ACCOUNT, client_id=CLIENT_20):
+        return services.prepare_internal_transfer(client_id, source, target, amount, "BYN")
+
+    def test_prepare_creates_internal_draft_without_debit(self):
+        source_before = self._balance(ALFA_ACCOUNT)
+        target_before = self._balance(SECOND_ACCOUNT)
+
+        payment = self._prepare()
+
+        self.assertEqual(payment["kind"], PaymentKind.INTERNAL)
+        self.assertIsNone(payment["counterparty_id"])
+        self.assertEqual(payment["status"], PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(payment["recipient_iban"], SECOND_ACCOUNT)
+        self.assertEqual(self._balance(ALFA_ACCOUNT), source_before)
+        self.assertEqual(self._balance(SECOND_ACCOUNT), target_before)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+
+    def test_no_internal_transfer_without_explicit_confirmation(self):
+        source_before = self._balance(ALFA_ACCOUNT)
+        payment = self._prepare()
+
+        with self.assertRaises(ApiError) as ctx:
+            services.confirm_payment(payment["id"], CLIENT_20, "internal-no", confirmed=False)
+
+        self.assertEqual(ctx.exception.code, "CONFIRMATION_REQUIRED")
+        self.assertEqual(self._balance(ALFA_ACCOUNT), source_before)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+
+    def test_confirmed_internal_transfer_debits_source_and_credits_target_once(self):
+        source_before = self._balance(ALFA_ACCOUNT)
+        target_before = self._balance(SECOND_ACCOUNT)
+        payment = self._prepare()
+
+        result = services.confirm_payment(payment["id"], CLIENT_20, "internal-ok", confirmed=True)
+
+        self.assertEqual(result["status"], PaymentStatus.SUCCEEDED)
+        self.assertEqual(self._balance(ALFA_ACCOUNT), source_before - Decimal("100"))
+        self.assertEqual(self._balance(SECOND_ACCOUNT), target_before + Decimal("100"))
+        transactions = BankTransaction.objects.filter(payment_id=payment["id"]).order_by("direction")
+        self.assertEqual(transactions.count(), 2)
+        self.assertEqual(transactions[0].direction, "IN")
+        self.assertEqual(transactions[0].account_iban, SECOND_ACCOUNT)
+        self.assertEqual(transactions[1].direction, "OUT")
+        self.assertEqual(transactions[1].account_iban, ALFA_ACCOUNT)
+
+    def test_repeated_internal_confirmation_with_same_key_does_not_double_move_money(self):
+        source_before = self._balance(ALFA_ACCOUNT)
+        target_before = self._balance(SECOND_ACCOUNT)
+        payment = self._prepare()
+
+        services.confirm_payment(payment["id"], CLIENT_20, "internal-replay", confirmed=True)
+        replay = services.confirm_payment(payment["id"], CLIENT_20, "internal-replay", confirmed=True)
+
+        self.assertTrue(replay.get("replayed"))
+        self.assertEqual(self._balance(ALFA_ACCOUNT), source_before - Decimal("100"))
+        self.assertEqual(self._balance(SECOND_ACCOUNT), target_before + Decimal("100"))
+        self.assertEqual(BankTransaction.objects.filter(payment_id=payment["id"]).count(), 2)
+
+    def test_internal_transfer_rejects_same_account(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare(target=ALFA_ACCOUNT)
+        self.assertEqual(ctx.exception.code, "SAME_ACCOUNT")
+
+    def test_internal_transfer_rejects_unknown_target(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare(target="BY00XXXX00000000000000000000")
+        self.assertEqual(ctx.exception.code, "INVALID_TARGET_ACCOUNT")
+
+    def test_internal_transfer_rejects_insufficient_funds(self):
+        Account.objects.filter(client_id=CLIENT_20, iban=ALFA_ACCOUNT).update(balance=Decimal("50.00"))
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare(amount="100")
+        self.assertEqual(ctx.exception.code, "INSUFFICIENT_FUNDS")
+
+    def test_internal_transfer_rejects_limit_exceeded(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare(amount="10000.01")
+        self.assertEqual(ctx.exception.code, "LIMIT_EXCEEDED")
+
+    def test_cancelled_internal_transfer_moves_nothing(self):
+        source_before = self._balance(ALFA_ACCOUNT)
+        target_before = self._balance(SECOND_ACCOUNT)
+        payment = self._prepare()
+
+        services.cancel_payment(payment["id"], CLIENT_20)
+
+        self.assertEqual(self._balance(ALFA_ACCOUNT), source_before)
+        self.assertEqual(self._balance(SECOND_ACCOUNT), target_before)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+
+    def test_internal_draft_can_change_target_without_moving_money(self):
+        third = Account.objects.create(
+            client_id=CLIENT_20, iban="BY04BPSB30121692710539330030", balance=Decimal("5000.00"),
+        )
+        payment = self._prepare()
+        updated = services.update_payment_draft(
+            payment["id"], CLIENT_20, recipient_iban=third.iban, amount="25.50",
+        )
+        self.assertEqual(updated["recipient_iban"], third.iban)
+        self.assertEqual(updated["amount"], "25.50")
+        self.assertEqual(self._balance(ALFA_ACCOUNT), Decimal("24950.00"))
+        self.assertEqual(self._balance(SECOND_ACCOUNT), Decimal("19830.00"))
+        self.assertEqual(third.balance, Decimal("5000.00"))
+
+    def test_transfer_api_prepares_then_existing_confirm_endpoint_executes(self):
+        response = self.client.post(
+            "/api/v1/transfers",
+            {"client_id": CLIENT_20, "account_iban": ALFA_ACCOUNT,
+             "target_account_iban": SECOND_ACCOUNT, "amount": "100", "currency": "BYN"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        draft = response.json()
+        self.assertEqual(draft["kind"], PaymentKind.INTERNAL)
+
+        confirmed = self.client.post(
+            f"/api/v1/payments/{draft['id']}/confirm",
+            {"client_id": CLIENT_20, "confirmed": True},
+            content_type="application/json",
+            headers={"Idempotency-Key": "internal-api"},
+        )
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.json()["status"], PaymentStatus.SUCCEEDED)
 
 
 class PaymentDraftApiTests(TestCase):
