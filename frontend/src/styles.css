@@ -412,7 +412,8 @@ button.settings-item:hover { background: var(--raised); }
 .step-mark { color: var(--accent); }
 .step-error, .step-error .step-mark { color: var(--error); }
 .step-meta { font-size: .68rem; color: var(--muted); overflow-wrap: anywhere; }
-.chips, .draft-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.chips { display: flex; gap: 7px; flex-wrap: wrap; }
+.draft-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .chip { border-radius: 999px; border: 1px solid var(--border); background: var(--surface); padding: 8px 10px; font-size: .76rem; }
 .chip:hover { background: var(--raised); }
 .composer { flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 4px 0 0; }
@@ -440,7 +441,7 @@ button.settings-item:hover { background: var(--raised); }
 .kv dt, .hint, .muted, .check-info { color: var(--muted); }
 .kv dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .check, .hint { margin: 8px 0; font-size: .78rem; }
-.draft-actions .btn { flex: 1; }
+.draft-actions .btn { width: 100%; min-width: 0; }
 .draft-edit-button { width: 100%; margin-top: 2px; color: var(--muted); }
 .draft-edit-button:hover:not(:disabled) { color: var(--text); }
 .draft-form { display: grid; gap: 8px; margin: 10px 0; }
