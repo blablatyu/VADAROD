@@ -7,7 +7,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from banking import gateway, services as banking
+from banking import gateway, rates, services as banking
 from banking.gateway import BankError
 from banking.models import Account, BankTransaction, Counterparty
 from common.http import ApiError, money
@@ -57,15 +57,29 @@ def validate_payment(client_id, account_iban, counterparty_id, amount_raw, curre
     """
     checks = []
     client = banking.get_client(client_id)
+    requested_currency = (currency or settings.DEMO_CURRENCY).upper()
 
     try:
-        amount = parse_amount(amount_raw)
+        source_amount = parse_amount(amount_raw)
     except ApiError as exc:
         return [_check(exc.code, "error", exc.message)], {}
-    checks.append(_check("AMOUNT_OK", "ok", f"Сумма {money(amount)} {currency} корректна."))
 
-    if currency != settings.DEMO_CURRENCY:
-        checks.append(_check("UNSUPPORTED_CURRENCY", "error", f"Валюта {currency} не поддерживается. Доступна {settings.DEMO_CURRENCY}."))
+    conversion = None
+    amount = source_amount
+    if requested_currency != settings.DEMO_CURRENCY:
+        try:
+            conversion = rates.convert_to_byn(source_amount, requested_currency)
+        except ApiError as exc:
+            return [_check(exc.code, "error", exc.message)], {}
+        amount = conversion["amount"]
+        checks.append(_check(
+            "AMOUNT_OK", "ok",
+            f"{money(source_amount)} {requested_currency} = {money(amount)} {settings.DEMO_CURRENCY} "
+            f"по курсу НБРБ {format(conversion['exchange_rate'].normalize(), 'f')} "
+            f"на {conversion['rate_date'].isoformat()}.",
+        ))
+    else:
+        checks.append(_check("AMOUNT_OK", "ok", f"Сумма {money(amount)} {requested_currency} корректна."))
     if amount > settings.PAYMENT_LIMIT:
         checks.append(_check("LIMIT_EXCEEDED", "error", f"Сумма превышает лимит демо-платежа {money(settings.PAYMENT_LIMIT)} {settings.DEMO_CURRENCY}."))
 
@@ -118,6 +132,11 @@ def validate_payment(client_id, account_iban, counterparty_id, amount_raw, curre
 
     ctx = {
         "amount": amount,
+        "source_amount": conversion["source_amount"] if conversion else None,
+        "source_currency": conversion["source_currency"] if conversion else "",
+        "exchange_rate": conversion["exchange_rate"] if conversion else None,
+        "rate_date": conversion["rate_date"] if conversion else None,
+        "rate_source": conversion["rate_source"] if conversion else "",
         "client": client,
         "account": account,
         "counterparty": counterparty,
@@ -225,6 +244,11 @@ def _payment_dict(p, checks=None):
         "recipient_iban": p.recipient_iban,
         "amount": money(p.amount),
         "currency": p.currency,
+        "source_amount": money(p.source_amount) if p.source_amount is not None else None,
+        "source_currency": p.source_currency,
+        "exchange_rate": format(p.exchange_rate, "f") if p.exchange_rate is not None else None,
+        "rate_date": p.rate_date.isoformat() if p.rate_date else None,
+        "rate_source": p.rate_source,
         "purpose": p.purpose,
         "bank_reference": p.bank_reference,
         "error_code": p.error_code,
@@ -257,12 +281,23 @@ def prepare_payment(client_id, account_iban, counterparty_id, amount_raw, curren
             recipient_unp=ctx["recipient"]["unp"],
             recipient_iban=ctx["recipient"]["iban"],
             amount=ctx["amount"],
-            currency=currency,
+            currency=settings.DEMO_CURRENCY,
+            source_amount=ctx["source_amount"],
+            source_currency=ctx["source_currency"],
+            exchange_rate=ctx["exchange_rate"],
+            rate_date=ctx["rate_date"],
+            rate_source=ctx["rate_source"],
             purpose=purpose or "",
             status=PaymentStatus.DRAFT,
         )
         payment.save()
-        audit(client_id, "PAYMENT_PREPARED", payment, amount=money(payment.amount), counterparty_id=counterparty_id)
+        audit(
+            client_id, "PAYMENT_PREPARED", payment, amount=money(payment.amount),
+            currency=payment.currency, source_amount=money(ctx["source_amount"]) if ctx["source_amount"] else None,
+            source_currency=ctx["source_currency"], exchange_rate=format(ctx["exchange_rate"], "f") if ctx["exchange_rate"] else None,
+            rate_date=ctx["rate_date"].isoformat() if ctx["rate_date"] else None,
+            counterparty_id=counterparty_id,
+        )
         transition(payment, PaymentStatus.AWAITING_CONFIRMATION)
         payment.save(update_fields=["status", "updated_at"])
         audit(client_id, "AWAITING_CONFIRMATION", payment)
@@ -332,12 +367,24 @@ def update_payment_draft(payment_id, client_id, **changes):
             "account_iban": payment.account_iban,
             "amount": money(payment.amount),
             "currency": payment.currency,
+            "source_amount": money(payment.source_amount) if payment.source_amount is not None else None,
+            "source_currency": payment.source_currency,
             "purpose": payment.purpose,
             "recipient_iban": payment.recipient_iban,
         }
         account_iban = changes.get("account_iban", payment.account_iban)
+        amount_changed = "amount" in changes
+        currency_changed = "currency" in changes
+        # Сумму валютного черновика правим в исходной валюте, иначе «измени на 100» молча
+        # превратило бы 100 USD в 100 BYN. Явно переданная валюта всегда главнее.
+        implied_currency = payment.source_currency if amount_changed else payment.currency
+        currency = (changes.get("currency") or implied_currency or settings.DEMO_CURRENCY).upper()
         amount_raw = changes.get("amount", money(payment.amount))
-        currency = (changes.get("currency", payment.currency) or settings.DEMO_CURRENCY).upper()
+        if currency_changed and not amount_changed:
+            if currency == payment.source_currency and payment.source_amount is not None:
+                amount_raw = money(payment.source_amount)
+            elif currency != payment.currency:
+                raise ApiError("INVALID_ARGUMENT", "Укажите сумму в новой валюте черновика.", 400)
         purpose = changes.get("purpose", payment.purpose)
         recipient_iban = changes.get("recipient_iban", payment.recipient_iban) or None
 
@@ -358,19 +405,33 @@ def update_payment_draft(payment_id, client_id, **changes):
 
         payment.account_iban = account_iban
         payment.amount = ctx["amount"]
-        payment.currency = currency
         payment.purpose = purpose or ""
         if payment.kind == PaymentKind.INTERNAL:
+            payment.currency = currency
+            payment.source_amount = None
+            payment.source_currency = ""
+            payment.exchange_rate = None
+            payment.rate_date = None
+            payment.rate_source = ""
             payment.recipient_iban = ctx["target"].iban
             payment.recipient_name = banking.account_display_name(
                 ctx["target"], banking.primary_account_iban(ctx["client"]),
             )
             payment.recipient_unp = ""
         else:
+            payment.currency = settings.DEMO_CURRENCY
             payment.recipient_iban = ctx["recipient"]["iban"]
+            # Правка только назначения не должна пересчитывать уже показанный курс.
+            if amount_changed or currency_changed:
+                payment.source_amount = ctx["source_amount"]
+                payment.source_currency = ctx["source_currency"]
+                payment.exchange_rate = ctx["exchange_rate"]
+                payment.rate_date = ctx["rate_date"]
+                payment.rate_source = ctx["rate_source"]
         payment.save(update_fields=[
             "account_iban", "amount", "currency", "purpose", "recipient_iban",
-            "recipient_name", "recipient_unp", "updated_at",
+            "recipient_name", "recipient_unp", "source_amount", "source_currency",
+            "exchange_rate", "rate_date", "rate_source", "updated_at",
         ])
         audit(
             client_id, "PAYMENT_DRAFT_UPDATED", payment,
@@ -379,6 +440,8 @@ def update_payment_draft(payment_id, client_id, **changes):
                 "account_iban": payment.account_iban,
                 "amount": money(payment.amount),
                 "currency": payment.currency,
+                "source_amount": money(payment.source_amount) if payment.source_amount is not None else None,
+                "source_currency": payment.source_currency,
                 "purpose": payment.purpose,
                 "recipient_iban": payment.recipient_iban,
             },

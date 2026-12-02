@@ -47,6 +47,13 @@ class Payment(models.Model):
     recipient_iban = models.CharField(max_length=34)
     amount = models.DecimalField(max_digits=18, decimal_places=2)
     currency = models.CharField(max_length=3)
+    # Исходная сумма в валюте пользователя и зафиксированный курс НБРБ.
+    # amount/currency всегда хранят сумму списания в валюте демо-счёта.
+    source_amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    source_currency = models.CharField(max_length=3, blank=True, default="")
+    exchange_rate = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    rate_date = models.DateField(null=True, blank=True)
+    rate_source = models.CharField(max_length=20, blank=True, default="")
     purpose = models.CharField(max_length=200, blank=True, default="")
     status = models.CharField(max_length=30, choices=PaymentStatus.choices, default=PaymentStatus.DRAFT)
     idempotency_key = models.CharField(max_length=80, blank=True, null=True, unique=True)

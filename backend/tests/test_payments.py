@@ -1,8 +1,9 @@
 from decimal import Decimal
 
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
-from banking.models import Account, BankTransaction
+from banking.models import Account, BankTransaction, CurrencyRate
 from banking.seed import load_seed
 from common.http import ApiError
 from payments import services
@@ -102,7 +103,7 @@ class PaymentFlowTests(TestCase):
 
     def test_unsupported_currency_is_blocked(self):
         with self.assertRaises(ApiError) as ctx:
-            services.prepare_payment(CLIENT_20, ALFA_ACCOUNT, "CP-001", "450", "USD")
+            services.prepare_payment(CLIENT_20, ALFA_ACCOUNT, "CP-001", "450", "JPY")
         self.assertEqual(ctx.exception.code, "UNSUPPORTED_CURRENCY")
 
     def test_invalid_account_is_blocked(self):
@@ -203,6 +204,90 @@ class PaymentFlowTests(TestCase):
         self.assertEqual(BankTransaction.objects.count(), self.base_tx)
         events = [e["event"] for e in services.payment_audit(payment["id"], CLIENT_20)]
         self.assertIn("CONFIRM_VALIDATION_FAILED", events)
+
+
+@override_settings(RATES_CURRENCIES=("USD",))
+class CurrencyConversionTests(TestCase):
+    """Валютный черновик хранит сумму списания в BYN и исходную валюту отдельно."""
+
+    def setUp(self):
+        load_seed()
+        self.base_tx = BankTransaction.objects.count()
+        CurrencyRate.objects.create(
+            code="USD",
+            name="Доллар США",
+            scale=1,
+            official_rate=Decimal("3.2789"),
+            rate_date=timezone.localdate(),
+            fetched_at=timezone.now(),
+            source="НБРБ",
+        )
+
+    def _prepare_usd(self, amount="50.00", client_id=CLIENT_20, account=ALFA_ACCOUNT, counterparty="CP-001"):
+        return services.prepare_payment(client_id, account, counterparty, amount, "USD", purpose="услуги")
+
+    def test_usd_draft_stores_byn_amount_and_source_rate_without_debit(self):
+        before = Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance
+        draft = self._prepare_usd()
+        self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(draft["amount"], "163.95")
+        self.assertEqual(draft["currency"], "BYN")
+        self.assertEqual(draft["source_amount"], "50.00")
+        self.assertEqual(draft["source_currency"], "USD")
+        self.assertEqual(draft["exchange_rate"], "3.278900")
+        self.assertEqual(draft["rate_date"], timezone.localdate().isoformat())
+        self.assertEqual(draft["rate_source"], "НБРБ")
+        self.assertEqual(Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance, before)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+
+    def test_balance_and_limit_checks_use_converted_byn_amount(self):
+        with self.assertRaises(ApiError) as ctx:
+            self._prepare_usd("50.00", client_id=CLIENT_22, account=LOW_FUNDS_ACCOUNT, counterparty="CP-006")
+        self.assertEqual(ctx.exception.code, "INSUFFICIENT_FUNDS")
+        self.assertIn("не хватает 145.95 BYN", ctx.exception.message)
+
+        with self.assertRaises(ApiError) as limit:
+            self._prepare_usd("4000.00")
+        self.assertEqual(limit.exception.code, "LIMIT_EXCEEDED")
+
+    def test_confirmed_conversion_debits_byn_once_and_replay_is_idempotent(self):
+        before = Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance
+        draft = self._prepare_usd()
+        result = services.confirm_payment(draft["id"], CLIENT_20, "key-usd", confirmed=True)
+        self.assertEqual(result["status"], PaymentStatus.SUCCEEDED)
+        self.assertEqual(result["amount"], "163.95")
+        self.assertEqual(result["currency"], "BYN")
+        replay = services.confirm_payment(draft["id"], CLIENT_20, "key-usd", confirmed=True)
+        self.assertTrue(replay.get("replayed"))
+        self.assertEqual(Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance, before - Decimal("163.95"))
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx + 1)
+
+    def test_amount_edit_keeps_source_currency_and_recalculates_rate(self):
+        draft = self._prepare_usd()
+        updated = services.update_payment_draft(draft["id"], CLIENT_20, amount="100.00")
+        self.assertEqual(updated["source_currency"], "USD")
+        self.assertEqual(updated["source_amount"], "100.00")
+        self.assertEqual(updated["amount"], "327.89")
+        self.assertEqual(updated["currency"], "BYN")
+
+    def test_purpose_only_edit_preserves_conversion(self):
+        draft = self._prepare_usd()
+        updated = services.update_payment_draft(draft["id"], CLIENT_20, purpose="консультация")
+        self.assertEqual(updated["purpose"], "консультация")
+        self.assertEqual(updated["amount"], "163.95")
+        self.assertEqual(updated["source_amount"], "50.00")
+        self.assertEqual(updated["exchange_rate"], "3.278900")
+
+    def test_edit_to_byn_clears_conversion_and_uses_byn_amount(self):
+        draft = self._prepare_usd()
+        updated = services.update_payment_draft(
+            draft["id"], CLIENT_20, amount="100.00", currency="BYN",
+        )
+        self.assertEqual(updated["amount"], "100.00")
+        self.assertEqual(updated["currency"], "BYN")
+        self.assertEqual(updated["source_currency"], "")
+        self.assertIsNone(updated["source_amount"])
+        self.assertIsNone(updated["exchange_rate"])
 
 
 class InternalTransferTests(TestCase):

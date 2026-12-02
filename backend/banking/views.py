@@ -1,6 +1,13 @@
 from common.http import ApiError, api, json_body, ok, query_int, require_str
 
-from . import services
+from . import rates, services
+
+
+@api(["GET"])
+def currency_rates(request):
+    raw = request.GET.get("currency") or request.GET.get("currencies")
+    currencies = [code.strip().upper() for code in raw.split(",") if code.strip()] if raw else None
+    return ok(rates.get_rates(currencies))
 
 
 @api(["GET"])

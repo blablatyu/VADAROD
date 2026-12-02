@@ -9,7 +9,7 @@ from django.conf import settings
 from . import knowledge
 
 INTENTS = (
-    "BALANCE", "TRANSACTIONS", "SUMMARY", "CONTACTS", "FIND_COUNTERPARTY", "PREPARE_PAYMENT",
+    "BALANCE", "RATES", "TRANSACTIONS", "SUMMARY", "CONTACTS", "FIND_COUNTERPARTY", "PREPARE_PAYMENT",
     "INTERNAL_TRANSFER", "REPEAT_PAYMENT", "FORECAST", "PAYMENT_STATUS", "EXPLAIN", "WHY_REJECTED",
     "LIST_PAYMENTS", "EDIT_PAYMENT", "DELETE_CONTACT",
     "GREETING", "HELP", "UNKNOWN", "FOLLOW_UP", "DEAL_UNSUPPORTED", "CALENDAR_UNSUPPORTED",
@@ -40,7 +40,8 @@ SCHEMA = {
 
 INSTRUCTIONS = """
 Разбери сообщение пользователя для демо-банка. Верни только план по схеме JSON.
-BALANCE — остаток, TRANSACTIONS — поиск операций, FIND_COUNTERPARTY — реквизиты,
+BALANCE — остаток, RATES — официальный курс валют НБРБ, TRANSACTIONS — поиск операций,
+FIND_COUNTERPARTY — реквизиты,
 PREPARE_PAYMENT — подготовить черновик внешнему получателю, INTERNAL_TRANSFER — перевод
 между собственными счетами клиента (source_account_query и target_account_query),
 REPEAT_PAYMENT — взять сумму и получателя

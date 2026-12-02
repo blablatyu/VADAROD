@@ -1,14 +1,16 @@
 import io
 import json
 import unittest
+from datetime import date
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils import timezone
 
 from agent import llm, orchestrator, parser, pronunciation, speech
 from agent.models import AgentToolEvent, ChatSession
-from banking.models import Account, BankTransaction
+from banking.models import Account, BankTransaction, CurrencyRate
 from banking.seed import load_seed
 from payments.models import Payment, PaymentStatus
 from common.http import ApiError
@@ -116,6 +118,26 @@ class ParserTests(SimpleTestCase):
 
     def test_generic_refresh_is_not_draft_edit(self):
         self.assertEqual(parser.parse("обнови остаток по счёту")["intent"], "BALANCE")
+
+    def test_currency_words_do_not_pollute_contact_name(self):
+        for text, name, code in (
+            ("переведи альфе 50 рупий", "альфе", "INR"),
+            ("Перевод Альфа 50 рупий", "Альфа", "INR"),
+            ("переведи бета 50 ркпиц", "бета", None),
+            ("переведи 50 доларов альфе", "альфе", "USD"),
+        ):
+            with self.subTest(text=text):
+                intent = parser.parse(text)
+                self.assertEqual(intent["intent"], "PREPARE_PAYMENT")
+                self.assertEqual(intent["counterparty_query"], name)
+                self.assertEqual(intent["amount"], "50")
+                self.assertEqual(intent["currency"], code)
+
+    def test_rates_intent_is_recognised(self):
+        for text in ("какой курс доллара", "покажи курсы валют", "котировки НБРБ"):
+            with self.subTest(text=text):
+                self.assertEqual(parser.parse(text)["intent"], "RATES")
+        self.assertEqual(parser.parse("переведи 50 долларов альфе")["intent"], "PREPARE_PAYMENT")
 
 
 class PronunciationTests(SimpleTestCase):
@@ -487,13 +509,36 @@ class AgentFlowTests(TestCase):
         self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
         self.assertEqual(self._balance(), before)
 
-    def test_explicit_foreign_currency_keeps_payment_open_for_byn_correction(self):
+    @override_settings(RATES_CURRENCIES=("USD",))
+    def test_explicit_foreign_currency_becomes_byn_draft_with_conversion(self):
+        CurrencyRate.objects.create(
+            code="USD", name="Доллар США", scale=1, official_rate="3.2789",
+            rate_date=date(2026, 12, 3), fetched_at=timezone.now(), source="НБРБ",
+        )
         self._say("Подготовь документ на перевод ООО Альфа")
-        for text in ("300₽", "300USD"):
-            reply = self._say(text)
-            self.assertEqual(reply["error"], "UNSUPPORTED_CURRENCY")
-            self.assertIsNone(reply["draft"])
-        self.assertIn("300.00 BYN", self._say("300р")["reply"])
+        reply = self._say("50 USD")
+        self.assertEqual(reply["clarification"], True)
+        self.assertIn("назначение", reply["reply"])
+        reply = self._say("за консультацию")
+        draft = reply["draft"]
+        self.assertEqual(draft["amount"], "163.95")
+        self.assertEqual(draft["currency"], "BYN")
+        self.assertEqual(draft["source_amount"], "50.00")
+        self.assertEqual(draft["source_currency"], "USD")
+        self.assertIn("Конвертация: 50.00 USD → 163.95 BYN", reply["reply"])
+        self.assertIn("по курсу НБРБ 3.278900", reply["reply"])
+
+    @override_settings(RATES_CURRENCIES=("USD",))
+    def test_rates_question_uses_official_cached_rate(self):
+        CurrencyRate.objects.create(
+            code="USD", name="Доллар США", scale=1, official_rate="3.2789",
+            rate_date=date(2026, 12, 3), fetched_at=timezone.now(), source="НБРБ",
+        )
+        reply = self._say("какой курс доллара")
+        self.assertIn("3.2789 BYN", reply["reply"])
+        self.assertIn("НБРБ", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"][0]["tool"], "get_rates")
 
     def test_greeting_gets_friendly_reply(self):
         reply = self._say("привет")

@@ -54,6 +54,16 @@ STATIC_URL = "static/"
 
 DEMO_CURRENCY = os.environ.get("DEMO_CURRENCY", "BYN")
 PAYMENT_LIMIT = Decimal(os.environ.get("PAYMENT_LIMIT", "10000"))
+# Официальные курсы НБРБ для конвертации демо-платежей. Внешние данные, не банковская операция.
+RATES_SOURCE_URL = os.environ.get("RATES_SOURCE_URL", "https://api.nbrb.by/exrates/rates?periodicity=0")
+RATES_CURRENCIES = tuple(
+    code.strip().upper()
+    for code in os.environ.get("RATES_CURRENCIES", "USD,EUR,RUB,PLN,CNY,GBP,INR").split(",")
+    if code.strip()
+)
+RATES_TTL_MINUTES = int(os.environ.get("RATES_TTL_MINUTES") or "60")
+RATES_TIMEOUT = float(os.environ.get("RATES_TIMEOUT") or "5")
+RATES_FAILURE_BACKOFF_SECONDS = int(os.environ.get("RATES_FAILURE_BACKOFF_SECONDS") or "60")
 MOCK_BANK_MODE = os.environ.get("MOCK_BANK_MODE", "ok")
 MOCK_BANK_READ_MODE = os.environ.get("MOCK_BANK_READ_MODE", "ok")
 DEMO_SEED_PATH = BASE_DIR / "data" / "demo_seed.json"

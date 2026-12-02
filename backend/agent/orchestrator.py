@@ -315,6 +315,17 @@ def _ok(step):
     return step["status"] == "ok"
 
 
+def _conversion_line(item):
+    """Строка конвертации для черновика, сумма которого в валюте, отличной от валюты списания."""
+    if not item or not item.get("source_currency") or not item.get("source_amount"):
+        return ""
+    return (
+        f"Конвертация: {item['source_amount']} {item['source_currency']} → "
+        f"{item['amount']} {item['currency']} по курсу {item.get('rate_source') or 'НБРБ'} "
+        f"{item['exchange_rate']} на {item['rate_date']}."
+    )
+
+
 def _balance_text(accounts_data):
     lines = []
     total = Decimal("0")
@@ -392,6 +403,37 @@ def handle_balance(session, steps, account_hint=None, account_ordinal=None):
             + f"\n\nИтого по счетам с данными: {money(total)} {settings.DEMO_CURRENCY}."
         )
     return _reply(text, steps, insights=[_balance_insight(accounts, total)])
+
+
+def _rate_value(value):
+    try:
+        return format(Decimal(str(value)).normalize(), "f")
+    except (TypeError, ValueError, ArithmeticError):
+        return str(value)
+
+
+def handle_rates(session, intent, steps):
+    code = intent.get("currency")
+    step = run_tool(
+        "get_rates", {"currencies": code} if code else {}, "Запрашиваю официальный курс НБРБ",
+    )
+    steps.append(step)
+    if not _ok(step):
+        return _reply(f"Не удалось получить официальный курс: {step['error']}", steps, error=step["error_code"])
+    data = step["result"]
+    rates = data["rates"]
+    if not rates:
+        return _reply("Официальный курс пока недоступен. Повторите позже.", steps, error="RATES_UNAVAILABLE")
+    lines = [f"• 1 {row['code']} — {_rate_value(row['unit_rate'])} BYN" for row in rates]
+    text = (
+        f"Официальный курс НБРБ на {rates[0]['rate_date']}:\n" + "\n".join(lines)
+        + "\n\nКурс применяется при подготовке платежа в валюте: сумма пересчитывается в BYN."
+    )
+    if data.get("stale"):
+        text += "\n\nПоказан последний успешно загруженный курс: источник временно недоступен."
+    result = _reply(text, steps)
+    result["suggestions"] = ["Подготовь перевод 50 USD", "Сколько денег на счетах?"]
+    return result
 
 
 def _transaction_query(intent):
@@ -665,18 +707,14 @@ def _offer_contact(intent, steps):
 
 def handle_prepare(session, intent, steps, counterparty=None, accounts=None):
     parsed_amount = None
-    currency = intent["currency"] or settings.DEMO_CURRENCY
+    currency = (intent["currency"] or settings.DEMO_CURRENCY).upper()
     if intent["amount"] is not None:
         try:
             parsed_amount = parse_amount(intent["amount"])
         except ApiError as exc:
             intent["_awaiting"] = "amount"
             return _reply(exc.message, steps, clarification=True, error=exc.code)
-        if currency != settings.DEMO_CURRENCY:
-            intent.update(amount=None, currency=None, _awaiting="amount")
-            return _reply(f"Демо-переводы доступны в {settings.DEMO_CURRENCY}. Введите сумму в этой валюте.", steps,
-                          clarification=True, error="UNSUPPORTED_CURRENCY")
-        if parsed_amount > settings.PAYMENT_LIMIT:
+        if currency == settings.DEMO_CURRENCY and parsed_amount > settings.PAYMENT_LIMIT:
             intent.update(amount=None, _awaiting="amount")
             return _reply(f"Сумма {money(parsed_amount)} {currency} превышает лимит {money(settings.PAYMENT_LIMIT)} {currency}. "
                           "Введите меньшую сумму.", steps, clarification=True, error="LIMIT_EXCEEDED")
@@ -700,13 +738,25 @@ def handle_prepare(session, intent, steps, counterparty=None, accounts=None):
     intent["counterparty_id"] = cp["id"]
     if parsed_amount is None:
         intent["_awaiting"] = "amount"
-        return _reply(f"Получатель — {cp['name']}. Введите сумму в {settings.DEMO_CURRENCY}, например «300» или «300,50 BYN».",
+        return _reply(f"Получатель — {cp['name']}. Введите сумму в BYN или валюте, например «300» или «50 USD».",
                       steps, clarification=True)
     if not intent["purpose"]:
         intent["_awaiting"] = "purpose"
         return _reply(f"Сумма — {money(parsed_amount)} {currency}. Укажите назначение платежа, например «за канцтовары».",
                       steps, clarification=True)
     amount = intent["amount"]
+
+    if currency != settings.DEMO_CURRENCY:
+        rate_step = run_tool(
+            "get_rates", {"currencies": currency}, f"Проверяю официальный курс {currency}",
+        )
+        steps.append(rate_step)
+        if not _ok(rate_step):
+            return _reply(
+                f"Курс {currency} сейчас недоступен: {rate_step['error']} "
+                "Можно указать сумму в BYN.",
+                steps, clarification=True, error=rate_step["error_code"],
+            )
 
     if accounts is None:
         s = run_tool("get_accounts", {"client_id": session.client_id}, "Получаю счета клиента")
@@ -790,11 +840,13 @@ def handle_prepare(session, intent, steps, counterparty=None, accounts=None):
     session.save(update_fields=["last_payment_id", "last_counterparty_id", "last_error_code", "last_error_message"])
     warnings = [c["message"] for c in draft.get("checks", []) if c["level"] == "warn"]
     account_label = f"{best.get('display_name') or 'Счёт'} · …{best['iban'][-4:]}"
+    conversion = _conversion_line(draft)
     text = (
         f"Черновик платежа {draft['id']} готов, но не отправлен в банк.\n"
         f"Получатель: {draft['recipient_name']}, УНП {draft['recipient_unp']}.\n"
         f"Сумма: {draft['amount']} {draft['currency']}. Счёт списания: {account_label}.\n"
-        f"Назначение: {draft['purpose'] or 'не указано'}."
+        + (f"{conversion}\n" if conversion else "")
+        + f"Назначение: {draft['purpose'] or 'не указано'}."
     )
     if warnings:
         text += "\n\n! " + "\n! ".join(warnings)
@@ -1107,11 +1159,13 @@ def handle_edit_payment(session, intent, steps):
     draft = step["result"]["draft"]
     session.last_payment_id = draft["id"]
     session.save(update_fields=["last_payment_id"])
+    conversion = _conversion_line(draft)
     text = (
         f"Черновик {draft['id']} обновлён, но не отправлен в банк.\n"
         f"Получатель: {draft['recipient_name']}, УНП {draft['recipient_unp']}.\n"
         f"Сумма: {draft['amount']} {draft['currency']}. Счёт списания: {draft['account_iban']}.\n"
-        f"Счёт получателя: {draft['recipient_iban']}.\n"
+        + (f"{conversion}\n" if conversion else "")
+        + f"Счёт получателя: {draft['recipient_iban']}.\n"
         f"Назначение: {draft['purpose'] or 'не указано'}."
     )
     warnings = [check["message"] for check in draft.get("checks", []) if check["level"] == "warn"]
@@ -1267,6 +1321,8 @@ def _dispatch(session, intent):
         return _reply("Бизнес-календарь пока в плане и в демо не реализован.")
     if kind == "BALANCE":
         return handle_balance(session, steps, intent.get("account_hint"), intent.get("account_ordinal"))
+    if kind == "RATES":
+        return handle_rates(session, intent, steps)
     if kind == "TRANSACTIONS":
         return handle_transactions(session, intent, steps)
     if kind == "SUMMARY":
@@ -1430,7 +1486,8 @@ def _transfer_guide():
 
 _BANKING_TERMS = re.compile(
     r"\b(?:банк|платеж|перевод|перевед|перевест|перечисл|оплат|контрагент|получател|контакт|"
-    r"черновик|реквизит|баланс|остат|счет|деньг|денег|рубл|транзакц|расход|поступлен|доход|списан|выписк|byn|ип|ооо|унп|iban)\w*\b"
+    r"черновик|реквизит|баланс|остат|счет|деньг|денег|рубл|транзакц|расход|поступлен|доход|списан|выписк|"
+    r"курс|котиров|валют|доллар|евро|юан|фунт|злот|рупи|byn|usd|eur|ип|ооо|унп|iban)\w*\b"
 )
 
 

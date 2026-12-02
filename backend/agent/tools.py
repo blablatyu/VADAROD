@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from django.conf import settings
 from django.db import DatabaseError
 
+from banking import rates as rates_service
 from banking import services as banking
 from common.http import ApiError
 from payments import services as payments
@@ -89,6 +90,12 @@ def _get_counterparties(args, ctx):
     return {"counterparties": banking.search_counterparties(
         args["client_id"], args.get("query", ""), linked_only=args.get("linked_only", False),
     )}
+
+
+def _get_rates(args, ctx):
+    raw = args.get("currencies") or ""
+    currencies = [code.strip().upper() for code in raw.split(",") if code.strip()] or None
+    return rates_service.get_rates(currencies)
 
 
 def _validate_payment(args, ctx):
@@ -186,6 +193,10 @@ SPECS = {
     "get_counterparties": (
         _get_counterparties, True, "Найти контрагента в справочнике",
         {"client_id": ("int", True), "query": ("str", False), "linked_only": ("bool", False)},
+    ),
+    "get_rates": (
+        _get_rates, True, "Получить официальные курсы НБРБ",
+        {"currencies": ("str", False)},
     ),
     "validate_payment": (
         _validate_payment, True, "Проверить платёж (без создания)",

@@ -21,7 +21,16 @@ NAME_RE = re.compile(
     re.IGNORECASE,
 )
 QUOTED_RE = re.compile(r"[«\"']([A-Za-zА-Яа-яЁё0-9][^»\"']{1,40})[»\"']")
-MONEY_SUFFIX = r"BYN|RUB|USD|EUR|PLN|CNY|GBP|₽|€|\$|бел\.?\s*руб\w*|руб\w*|[рp]"
+MONEY_SUFFIX = (
+    r"BYN|RUB|USD|EUR|PLN|CNY|GBP|₽|€|\$|бел\.?\s*руб\w*|руб(?:л[а-я]*)?|"
+    r"дол+ар\w*|бакс\w*|евро|юан\w*|фунт\w*|злот\w*|р[укс]?пи\w*|[рp]"
+)
+# Опечатки в названии валюты после суммы: «50 ркпиц» не должны попадать в имя контрагента.
+CURRENCY_WORD_RE = re.compile(
+    r"^(?:руб(?:л[а-я]*)?|дол+ар[а-я]*|бакс[а-я]*|евро|юан[а-я]*|фунт[а-я]*|"
+    r"злот[а-я]*|р[укс]?пи[а-я]*)$",
+    re.IGNORECASE,
+)
 AMOUNT_RE = re.compile(
     rf"(?<![\w.,])([-−]?(?:\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+|\d+))(?:[.,](\d+))?"
     rf"(?:\s*({MONEY_SUFFIX})(?!\w)|(?!\w|[.,]\d))",
@@ -53,6 +62,9 @@ STOPWORDS = {
     "пожалуйста", "можно", "нужно", "надо", "плиз", "пожалуйсто",
     # валюта и время
     "рубль", "рублей", "рубля", "руб", "рублях", "byn", "бел", "копеек",
+    "доллар", "доллара", "долларов", "доллары", "долларах", "бакс", "баксов",
+    "евро", "юань", "юаня", "юаней", "фунт", "фунта", "фунтов",
+    "злотый", "злотого", "злотых", "рупия", "рупии", "рупий", "рупиях",
     "сегодня", "завтра", "вчера", "сейчас", "срочно", "неделю", "недели",
     "дней", "дня", "день", "месяц", "месяца", "год", "года",
     # служебные
@@ -267,7 +279,7 @@ def _bare_name(text):
     head = AMOUNT_RE.sub(" ", head)
     head = re.sub(r"\d+(?:[.,]\d+)?", " ", head)
     tokens = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]{2,}", head)
-    keep = [w for w in tokens if _norm(w) not in STOPWORDS]
+    keep = [w for w in tokens if _norm(w) not in STOPWORDS and not CURRENCY_WORD_RE.match(w)]
     return " ".join(keep) or None
 
 
@@ -390,6 +402,18 @@ def parse(text):
         result["currency"] = "USD"
     elif "€" in t:
         result["currency"] = "EUR"
+    elif re.search(r"\b(?:дол+ар|бакс)\w*", low):
+        result["currency"] = "USD"
+    elif re.search(r"\bевро\b", low):
+        result["currency"] = "EUR"
+    elif re.search(r"\b(?:юан|женьминьби)\w*", low):
+        result["currency"] = "CNY"
+    elif re.search(r"\b(?:фунт|стерлинг)\w*", low):
+        result["currency"] = "GBP"
+    elif re.search(r"\bзлот\w*", low):
+        result["currency"] = "PLN"
+    elif re.search(r"\bрупи\w*", low):
+        result["currency"] = "INR"
     elif re.search(r"\bбел(?:орусск\w*)?\.?\s*руб", low):
         result["currency"] = "BYN"
     result["purpose"] = _purpose(t)
@@ -460,6 +484,10 @@ def parse(text):
         result["intent"] = "TRANSACTIONS"
     elif internal_requested:
         result["intent"] = "INTERNAL_TRANSFER"
+    elif re.search(r"\bкурс\w*|котиров\w*", low) and not re.search(
+        r"перевед|перевод|перечисл|подготов|оплат|заплат|спиши", low
+    ):
+        result["intent"] = "RATES"
     elif re.search(
         r"подготов|перевед|перевод|перечисл|платеж|оплат|заплат|оплач|отправ|скинь|закин",
         low,
