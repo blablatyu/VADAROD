@@ -1521,7 +1521,10 @@ def process_message(session: ChatSession, text: str):
     if reminder_reply is not None:
         reply, suggestions = reminder_reply
         session.save(update_fields=["memory"])
-        return {**_reply(reply), "suggestions": suggestions}
+        result = {**_reply(reply), "suggestions": suggestions}
+        if "Сохранить напоминание" in suggestions:
+            result["reminder"] = session.memory["reminder_preview"]["event_json"]
+        return result
     result = _process_message(session, text)
     if not result["suggestions"] and not result.get("contact_form") and (result["clarification"] or not result["steps"]):
         result["suggestions"] = _dynamic_suggestions(session, text)

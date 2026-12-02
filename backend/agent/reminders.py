@@ -20,6 +20,11 @@ DATE = re.compile(r"\b(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})\b")
 DAY = re.compile(r"\b(\d{1,2})(?:-го)?\s+числа\b")
 TIME = re.compile(r"\bв\s+(\d{1,2}):(\d{2})\b")
 REQUEST = re.compile(r"\b(?:напомни(?:те|ть)?|напоминай(?:те)?|(?:создай|добавь) напоминание)\b")
+RELATIVE_DATE = re.compile(r"\b(?:послезавтра|завтра|сегодня|через\s+(?:(\d{1,3})\s+)?(день|дня|дней|недел\w*))\b")
+
+
+class MissingDate(ValueError):
+    pass
 
 
 def _month_after(moment, months, anchor):
@@ -44,10 +49,11 @@ def _parse(text, now):
     schedule = text[:quoted.start()] + " " * len(quoted[0]) + text[quoted.end():] if quoted else text
     normalized = schedule.lower().replace("ё", "е")
     date_match, day_match = DATE.search(normalized), DAY.search(normalized)
-    if not (date_match or day_match):
-        raise ValueError("Укажите дату в формате ДД.ММ.ГГГГ или число месяца.")
+    relative = RELATIVE_DATE.search(normalized)
+    if not (date_match or day_match or relative):
+        raise MissingDate
     time_match = TIME.search(normalized)
-    hour, minute = map(int, time_match.groups()) if time_match else (9, 0)
+    hour, minute = map(int, time_match.groups()) if time_match else (10, 0)
     interval_months = interval_days = 0
     period = PERIOD.search(normalized)
     if period:
@@ -69,13 +75,19 @@ def _parse(text, now):
             value = date_match[1]
             due = datetime.fromisoformat(value) if "-" in value else datetime.strptime(value, "%d.%m.%Y")
             anchor = due.day
+        elif relative:
+            days = {"сегодня": 0, "завтра": 1, "послезавтра": 2}.get(relative[0])
+            if days is None:
+                days = int(relative[1] or 1) * (7 if relative[2].startswith("недел") else 1)
+            due = now + timedelta(days=days)
+            anchor = due.day
         else:
             anchor = int(day_match[1])
             if not 1 <= anchor <= 31:
                 raise ValueError
             due = now.replace(day=min(anchor, calendar.monthrange(now.year, now.month)[1]))
         due = due.replace(hour=hour, minute=minute, second=0, microsecond=0, tzinfo=now.tzinfo)
-        if not date_match and due <= now:
+        if not date_match and not relative and due <= now:
             due = _month_after(due, 1, anchor)
         if due <= now:
             raise ValueError
@@ -95,14 +107,42 @@ def _parse(text, now):
         title = text[:request.start()].strip(" .;,:")
     else:
         title = text[request.end():] if request else text
-        title = re.split(r"\s+(?:с\s+)?(?:\d|каждые\b|ежемесячно\b|еженедельно\b|ежедневно\b|за\s)", title, maxsplit=1)[0]
+        title = re.split(r"[.;]\s+|\s+(?:с\s+)?(?:\d|сегодня\b|завтра\b|послезавтра\b|через\s|в\s+\d|каждые\b|ежемесячно\b|еженедельно\b|ежедневно\b|за\s)", title, maxsplit=1, flags=re.I)[0]
         title = re.sub(r"^\s*(?:мне\s+)?(?:о\s+|об\s+|про\s+)?", "", title, flags=re.I)
     title = title.strip(" .;,:")
     if not 2 <= len(title) <= 180:
         raise ValueError("Укажите название события длиной от 2 до 180 символов. Можно написать его в кавычках.")
     return {
-        "title": title, "next_due": due.isoformat(), "anchor_day": anchor,
+        "title": title, "category": _category(title), "next_due": due.isoformat(), "anchor_day": anchor,
         "interval_months": interval_months, "interval_days": interval_days, "lead_minutes": sorted(offsets, reverse=True),
+    }
+
+
+def _category(title):
+    if re.search(r"оплат|платеж|платёж|рассроч|кредит|перевод", title, re.I):
+        return "payment"
+    if re.search(r"\b(?:задач\w*|сделать|подготовить|купить|отправить|позвонить|закончить)\b", title, re.I):
+        return "task"
+    return "event"
+
+
+def _event_json(fields, due):
+    months, days = fields["interval_months"], fields["interval_days"]
+    if months:
+        recurrence = {"type": "monthly" if months == 1 else "custom_months", "interval": months,
+                      "day_of_month": fields["anchor_day"]}
+    elif days:
+        recurrence = {"type": "weekly" if days % 7 == 0 else "daily", "interval": days // 7 if days % 7 == 0 else days}
+    else:
+        recurrence = {"type": "once"}
+    return {
+        "title": fields["title"], "category": fields["category"],
+        "date": due.date().isoformat(), "time": due.strftime("%H:%M"),
+        "recurrence": recurrence,
+        "sms_notifications": [
+            f"{minutes // 1440}d" if minutes % 1440 == 0 else f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
+            for minutes in fields["lead_minutes"]
+        ],
     }
 
 
@@ -138,6 +178,7 @@ def chat(session, text):
         return ("Напоминание отменено." if deleted else "Активное напоминание с таким номером не найдено."), []
     if normalized == "отменить настройку напоминания":
         session.memory.pop("reminder_preview", None)
+        session.memory.pop("reminder_missing_date", None)
         return "Настройка напоминания отменена.", []
     if normalized == "сохранить напоминание":
         fields = session.memory.pop("reminder_preview", None)
@@ -147,19 +188,29 @@ def chat(session, text):
         if due <= timezone.now():
             return "Дата уже прошла. Укажите новую дату напоминания.", []
         token = fields.pop("creation_token")
+        fields.pop("event_json", None)
         reminder, _ = Reminder.objects.get_or_create(
             creation_token=token, defaults={**fields, "next_due": due, "client_id": session.client_id},
         )
         return f"Напоминание №{reminder.pk} сохранено.", ["Мои напоминания", "Журнал СМС"]
-    if not REQUEST.search(normalized):
+    missing = session.memory.get("reminder_missing_date")
+    if REQUEST.search(normalized):
+        session.memory.pop("reminder_missing_date", None)
+    elif missing and (DATE.search(normalized) or DAY.search(normalized) or RELATIVE_DATE.search(normalized)):
+        text = f"{missing}. {text}"
+    else:
         return None
     session.memory.pop("reminder_preview", None)
     try:
         fields = _parse(text, timezone.localtime())
+    except MissingDate:
+        session.memory["reminder_missing_date"] = text[:1000]
+        return "На какую дату назначить событие? Например, завтра, через неделю или 11 числа.", ["Отменить настройку напоминания"]
     except ValueError as exc:
         return f"{exc} Например: «Напомни „Оплатить рассрочку“ с 11.02.2027 в 12:00 каждые 4 месяца за неделю, день и 2 часа».", []
-    session.memory["reminder_preview"] = {**fields, "creation_token": uuid.uuid4().hex}
+    session.memory.pop("reminder_missing_date", None)
     due = datetime.fromisoformat(fields["next_due"])
+    session.memory["reminder_preview"] = {**fields, "creation_token": uuid.uuid4().hex, "event_json": _event_json(fields, due)}
     leads = ", ".join(_lead_label(value) for value in fields["lead_minutes"])
     recurrence = "однократно"
     if fields["interval_months"]:

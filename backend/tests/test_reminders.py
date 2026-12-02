@@ -28,9 +28,22 @@ class ReminderTests(TestCase):
         self.session.refresh_from_db()
         return process_message(self.session, text)
 
+    def test_missing_date_is_clarified_before_returning_structured_reminder(self):
+        reply = self.say("Напомни подготовить отчёт за 3 дня и 2 часа")
+        self.assertIn("На какую дату", reply["reply"])
+        self.assertNotIn("reminder", reply)
+        reply = self.say("Через неделю")
+        self.assertEqual(reply["reminder"], {
+            "title": "подготовить отчёт", "category": "task", "date": "2026-12-10", "time": "10:00",
+            "recurrence": {"type": "once"}, "sms_notifications": ["3d", "2h"],
+        })
+        self.say("Сохранить напоминание")
+        self.assertEqual(Reminder.objects.get().category, "task")
+
     def test_preview_persists_on_confirmation_and_delivers_each_offset_once(self):
         reply = self.say("Мне нужно ежемесячно оплачивать рассрочку 11 числа. Напоминай мне об оплате каждые 4 месяца за неделю, день, 2 часа и 15 минут.")
         self.assertIn("Сохранить напоминание", reply["suggestions"])
+        self.assertEqual(reply["reminder"]["recurrence"], {"type": "custom_months", "interval": 4, "day_of_month": 11})
         self.assertFalse(Reminder.objects.exists())
         self.say("Сохранить напоминание")
         self.say("Сохранить напоминание")
