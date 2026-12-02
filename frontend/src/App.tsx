@@ -7,7 +7,7 @@ import { formatMoney, Home, TransactionList } from "./components/Home";
 import { Icon, type IconName } from "./components/Icon";
 import type { Account, BankTransaction, Client, Payment, SpeechStatus } from "./types";
 
-type Tab = "home" | "history" | "payments" | "assistant" | "contacts";
+type Tab = "home" | "history" | "payments" | "assistant" | "contacts" | "settings";
 type Theme = "system" | "light" | "dark";
 type Overview = {
   clientId: number;
@@ -28,7 +28,7 @@ const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: "home", label: "Главная", icon: "home" },
   { id: "history", label: "Операции", icon: "history" },
   { id: "payments", label: "Платежи", icon: "transfer" },
-  { id: "assistant", label: "Помощник", icon: "sparkle" },
+  { id: "settings", label: "Настройки", icon: "settings" },
 ];
 const THEMES: { id: Theme; label: string; icon: IconName }[] = [
   { id: "system", label: "Система", icon: "system" },
@@ -63,6 +63,7 @@ export function App() {
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState<number | null>(null);
   const [tab, setTab] = useState<Tab>("home");
+  const [sessionEnded, setSessionEnded] = useState(false);
   const [voiceUri, setVoiceUri] = useState(() => localStorage.getItem("demo-assistant-voice") ?? "");
   const [voiceSpeed, setVoiceSpeed] = useState(() => {
     const saved = Number(localStorage.getItem("demo-assistant-voice-speed") ?? 100);
@@ -99,8 +100,7 @@ export function App() {
   const version = useRef(0);
   const selectedClient = useRef<number | null>(null);
   const content = useRef<HTMLElement>(null);
-  const settingsDialog = useRef<HTMLDialogElement>(null);
-  const assistantDialog = useRef<HTMLDialogElement>(null);
+  const sessionDialog = useRef<HTMLDialogElement>(null);
   const { theme, change: changeTheme } = useTheme();
 
   useEffect(() => {
@@ -144,7 +144,6 @@ export function App() {
       setPrompt(undefined);
       setClientId(id);
     }
-    settingsDialog.current?.close();
   }
 
   function openAssistant(text?: string) {
@@ -152,21 +151,23 @@ export function App() {
     setTab("assistant");
   }
 
-  function openAssistantSettings() {
-    const dialog = assistantDialog.current;
+  function openSessionDialog() {
+    const dialog = sessionDialog.current;
     const phone = dialog?.closest(".app");
     if (!dialog || !phone || dialog.open) return;
-    const position = () => {
-      const { left, top, width, height } = phone.getBoundingClientRect();
-      dialog.style.setProperty("--phone-center-x", `${left + width / 2}px`);
-      dialog.style.setProperty("--phone-center-y", `${top + height / 2}px`);
-      dialog.style.setProperty("--phone-width", `${width}px`);
-      dialog.style.setProperty("--phone-height", `${height}px`);
-    };
-    position();
+    const { left, top, width, height } = phone.getBoundingClientRect();
+    dialog.style.setProperty("--phone-center-x", `${left + width / 2}px`);
+    dialog.style.setProperty("--phone-center-y", `${top + height / 2}px`);
+    dialog.style.setProperty("--phone-width", `${width}px`);
+    dialog.style.setProperty("--phone-height", `${height}px`);
     dialog.showModal();
-    window.addEventListener("resize", position);
-    dialog.addEventListener("close", () => window.removeEventListener("resize", position), { once: true });
+  }
+
+  function endSession() {
+    sessionDialog.current?.close();
+    setSessionEnded(true);
+    setTab("home");
+    setPrompt(undefined);
   }
 
   const assistantEnabled = clientId === null || !disabledProfiles.includes(clientId);
@@ -266,38 +267,44 @@ export function App() {
       </div>
       </section>
   );
+  const themeControls = (
+    <section className="control-group">
+      <h2 className="control-label">Тема</h2>
+      <div className="segmented" role="group" aria-label="Тема оформления">
+        {THEMES.map((item) => (
+          <button key={item.id} type="button" className={theme === item.id ? "is-on" : ""}
+            aria-pressed={theme === item.id} onClick={() => changeTheme(item.id)}>
+            <Icon name={item.icon} />
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+  const profileControls = (
+    <section className="control-group">
+      <h2 className="control-label">Профиль</h2>
+      <div className="profiles">
+        {clients.map((item) => (
+          <button key={item.id} type="button" className={`profile ${item.id === clientId ? "is-on" : ""}`}
+            onClick={() => selectClient(item.id)} aria-pressed={item.id === clientId}>
+            <span className="avatar"><Icon name="building" /></span>
+            <span className="profile-name">{item.name}</span>
+            <span className="profile-dot" aria-hidden="true" />
+          </button>
+        ))}
+        {!clients.length && <p className="muted small">{error ?? "Загружаем профили…"}</p>}
+      </div>
+    </section>
+  );
+  const demoControls = data && data.accounts.length > 0
+    ? <DemoBalanceEditor key={data.clientId} clientId={data.clientId} accounts={data.accounts} refresh={refresh} />
+    : null;
   const controls = (
     <>
-      {assistantControls}
-      <section className="control-group">
-        <h2 className="control-label">Оформление</h2>
-        <div className="segmented" role="group" aria-label="Тема оформления">
-          {THEMES.map((item) => (
-            <button key={item.id} type="button" className={theme === item.id ? "is-on" : ""}
-              aria-pressed={theme === item.id} onClick={() => changeTheme(item.id)}>
-              <Icon name={item.icon} />
-              {item.label}
-            </button>
-          ))}
-        </div>
-      </section>
-      <section className="control-group">
-        <h2 className="control-label">Профиль</h2>
-        <div className="profiles">
-          {clients.map((item) => (
-            <button key={item.id} type="button" className={`profile ${item.id === clientId ? "is-on" : ""}`}
-              onClick={() => selectClient(item.id)} aria-pressed={item.id === clientId}>
-              <span className="avatar"><Icon name="building" /></span>
-              <span className="profile-name">{item.name}</span>
-              <span className="profile-dot" aria-hidden="true" />
-            </button>
-          ))}
-          {!clients.length && <p className="muted small">{error ?? "Загружаем профили…"}</p>}
-        </div>
-      </section>
-      {data && data.accounts.length > 0 && (
-        <DemoBalanceEditor key={data.clientId} clientId={data.clientId} accounts={data.accounts} refresh={refresh} />
-      )}
+      {themeControls}
+      {profileControls}
+      {demoControls}
     </>
   );
 
@@ -319,50 +326,38 @@ export function App() {
               <span className="logo"><Icon name="building" /></span>
               <div>
                 <div className="brand-title">СберБизнес</div>
-                <div className="brand-sub">{client?.name ?? "Банк для бизнеса"}</div>
+                <div className="brand-sub">{sessionEnded ? "Банк для бизнеса" : client?.name ?? "Банк для бизнеса"}</div>
               </div>
             </div>
             <div className="topbar-actions">
               <span className="badge-sim">Имитация банка</span>
-              <button type="button" className="icon-btn settings-toggle" aria-label="Настройки демонстрации"
-                onClick={() => settingsDialog.current?.showModal()}>
-                <Icon name="settings" />
-              </button>
+              {!sessionEnded && (
+                <button type="button" className="icon-btn settings-toggle" aria-label="Настройки"
+                  onClick={() => setTab("settings")}>
+                  <Icon name="settings" />
+                </button>
+              )}
             </div>
           </header>
-          <dialog className="settings-dialog" ref={settingsDialog} aria-labelledby="dialog-title">
-            <div className="section-head">
-              <h2 id="dialog-title">Демо-стенд</h2>
-              <form method="dialog">
-                <button type="submit" className="icon-btn" aria-label="Закрыть настройки"><Icon name="close" /></button>
-              </form>
-            </div>
-            {controls}
-          </dialog>
-          <dialog className="settings-dialog assistant-dialog" ref={assistantDialog} aria-labelledby="assistant-dialog-title">
-            <div className="section-head">
-              <h2 id="assistant-dialog-title">Настройки помощника</h2>
-              <form method="dialog">
-                <button type="submit" className="icon-btn" aria-label="Закрыть настройки помощника"><Icon name="close" /></button>
-              </form>
-            </div>
-            <p className="dialog-note">
-              {assistantEnabled
-                ? "Помощник включён: задавайте вопросы голосом или текстом, готовьте и подтверждайте платежи."
-                : "Помощник выключен. Доступен обычный функционал банка: счета, операции и история платежей."}
-            </p>
-            {assistantControls}
-          </dialog>
 
           <main className="content" ref={content}>
-            {clientId === null ? (
+            {sessionEnded ? (
+              <div className="session-ended">
+                <span className="welcome-icon"><Icon name="logout" /></span>
+                <h1 className="page-title">Сессия завершена</h1>
+                <p>Вы вышли из демо-банка на этом устройстве. Это имитация: реальные деньги не двигались.</p>
+                <button className="btn btn-primary" type="button" onClick={() => { setSessionEnded(false); setTab("home"); }}>
+                  Войти снова
+                </button>
+              </div>
+            ) : clientId === null ? (
               error ? <p className="check check-error" role="alert">{error}</p> : <div className="skeleton" />
             ) : (
               <>
                 <div className="screen" hidden={tab !== "home"}>
                   <Home key={clientId} accounts={data?.accounts ?? null} transactions={data?.transactions ?? null}
                     error={error} onOpenAssistant={openAssistant} onOpenHistory={() => setTab("history")}
-                    assistantEnabled={assistantEnabled} onOpenAssistantSettings={openAssistantSettings} />
+                    assistantEnabled={assistantEnabled} />
                 </div>
                 {tab === "history" && (
                   <div className="screen">
@@ -385,33 +380,95 @@ export function App() {
                   </div>
                 )}
                 {tab === "contacts" && <div className="screen"><Contacts key={clientId} clientId={clientId} onBack={() => setTab("payments")} /></div>}
+                {tab === "settings" && (
+                  <div className="screen settings-screen">
+                    <h1 className="page-title">Настройки</h1>
+                    <section className="settings-card" aria-labelledby="settings-assistant-title">
+                      <div className="settings-card-head">
+                        <span className="settings-card-icon"><Icon name="sparkle" /></span>
+                        <div>
+                          <h2 id="settings-assistant-title">ИИ-помощник</h2>
+                          <p>{assistantEnabled ? "Включён: чат, голос и озвучивание ответов" : "Выключен · обычный функционал банка"}</p>
+                        </div>
+                      </div>
+                      {assistantControls}
+                    </section>
+                    <section className="settings-card" aria-labelledby="settings-bank-title">
+                      <div className="settings-card-head">
+                        <span className="settings-card-icon"><Icon name="building" /></span>
+                        <div>
+                          <h2 id="settings-bank-title">Банк</h2>
+                          <p>Профиль, счета и демо-данные</p>
+                        </div>
+                      </div>
+                      {profileControls}
+                      {demoControls}
+                    </section>
+                    <section className="settings-card" aria-labelledby="settings-theme-title">
+                      <div className="settings-card-head">
+                        <span className="settings-card-icon"><Icon name="moon" /></span>
+                        <div>
+                          <h2 id="settings-theme-title">Оформление</h2>
+                          <p>Тема интерфейса</p>
+                        </div>
+                      </div>
+                      {themeControls}
+                    </section>
+                    <section className="settings-card" aria-labelledby="settings-session-title">
+                      <div className="settings-card-head">
+                        <span className="settings-card-icon"><Icon name="logout" /></span>
+                        <div>
+                          <h2 id="settings-session-title">Сессия</h2>
+                          <p>Выйти из демо-банка на этом устройстве</p>
+                        </div>
+                      </div>
+                      <button className="btn session-end" type="button" onClick={openSessionDialog}>
+                        <Icon name="logout" /> Завершить сессию
+                      </button>
+                    </section>
+                    <dialog className="settings-dialog session-dialog" ref={sessionDialog} aria-labelledby="session-dialog-title">
+                      <h2 id="session-dialog-title">Завершить сессию?</h2>
+                      <p className="dialog-note">
+                        Вы выйдете из демо-банка. Операции останутся в истории — это имитация, реальные деньги не двигаются.
+                      </p>
+                      <div className="draft-actions">
+                        <button className="btn btn-ghost" type="button"
+                          onClick={() => sessionDialog.current?.close()}>Отмена</button>
+                        <button className="btn btn-primary" type="button" onClick={endSession}>Завершить</button>
+                      </div>
+                    </dialog>
+                  </div>
+                )}
                 <div className="screen chat-screen" hidden={tab !== "assistant"}>
                   {assistantEnabled
                     ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri}
                         voiceRate={voiceSpeed / 100 * NORMAL_VOICE_RATE}
-                        serverVoiceAvailable={Boolean(speechStatus?.available)} onPaymentChanged={refresh} />
+                        serverVoiceAvailable={Boolean(speechStatus?.available)} onPaymentChanged={refresh}
+                        onBack={() => setTab("home")} />
                     : <div className="assistant-off">
                         <span className="welcome-icon"><Icon name="building" /></span>
                         <h1 className="page-title">Обычный функционал банка</h1>
                         <p>ИИ-помощник выключен. Счета, операции и история платежей доступны как обычно.</p>
                         <div className="chips">
                           <button className="btn btn-primary" type="button" onClick={toggleAssistant}>Включить помощника</button>
-                          <button className="btn btn-ghost" type="button" onClick={openAssistantSettings}>Настройки</button>
+                          <button className="btn btn-ghost" type="button" onClick={() => setTab("settings")}>Настройки</button>
                         </div>
                       </div>}
                 </div>
               </>
             )}
           </main>
-          <nav className="bottom-nav" aria-label="Основная навигация" data-active={activeTab}>
-            {TABS.map((item) => (
-              <button key={item.id} type="button" className={`nav-item ${tab === item.id ? "is-active" : ""}`}
-                aria-current={tab === item.id ? "page" : undefined} onClick={() => setTab(item.id)}>
-                <span className="nav-icon"><Icon name={item.icon} /></span>
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </nav>
+          {!sessionEnded && (
+            <nav className="bottom-nav" aria-label="Основная навигация" data-active={activeTab}>
+              {TABS.map((item) => (
+                <button key={item.id} type="button" className={`nav-item ${tab === item.id ? "is-active" : ""}`}
+                  aria-current={tab === item.id ? "page" : undefined} onClick={() => setTab(item.id)}>
+                  <span className="nav-icon"><Icon name={item.icon} /></span>
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </nav>
+          )}
         </div>
       </div>
     </div>

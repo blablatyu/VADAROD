@@ -17,6 +17,7 @@ type Props = {
   voiceRate: number;
   serverVoiceAvailable: boolean;
   onPaymentChanged: () => void;
+  onBack?: () => void;
 };
 
 const STARTERS = [
@@ -37,7 +38,7 @@ function loadDialogue(key: string): { sessionId?: string; messages: Message[] } 
   return { messages: [] };
 }
 
-export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailable, onPaymentChanged }: Props) {
+export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailable, onPaymentChanged, onBack }: Props) {
   const storageKey = `demo-assistant-dialogue-${clientId}`;
   const [saved] = useState(() => loadDialogue(storageKey));
   const [messages, setMessages] = useState<Message[]>(saved.messages);
@@ -393,7 +394,14 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
           !event.target.closest("button, input, label, dialog")) setRevealedReply(lastReply.id);
     }}>
       <div className="section-head chat-heading">
-        <h1 className="page-title">{voiceMode ? "Голосовой диалог" : "ИИ-помощник"}</h1>
+        <div className="chat-heading-main">
+          {!voiceMode && onBack && (
+            <button className="icon-btn chat-back" type="button" onClick={onBack} aria-label="Назад">
+              <Icon name="back" />
+            </button>
+          )}
+          <h1 className="page-title">{voiceMode ? "Голосовой диалог" : "ИИ-помощник"}</h1>
+        </div>
         {voiceMode && <button className="icon-btn" type="button" onClick={closeVoice} aria-label="Закрыть голосовой режим"><Icon name="close" /></button>}
         {lastReply?.role === "assistant" && lastReply.reply.mode === "local-llm" &&
           <span className="badge-sim">Локальная модель</span>}
