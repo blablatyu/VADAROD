@@ -21,7 +21,8 @@ const TERMINAL = ["SUCCEEDED", "FAILED", "CANCELLED"];
 function formFromDraft(draft: Payment): DraftForm {
   return {
     account_iban: draft.account_iban,
-    amount: draft.amount,
+    // Валютный черновик редактируем в исходной валюте: сервер пересчитает сумму списания по курсу.
+    amount: draft.source_currency ? draft.source_amount ?? draft.amount : draft.amount,
     purpose: draft.purpose,
     recipient_iban: draft.recipient_iban,
   };
@@ -42,8 +43,9 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
   const awaiting = draft.status === "AWAITING_CONFIRMATION";
   const internal = draft.kind === "INTERNAL";
   const lock = busy || editBusy;
+  const amountValue = draft.source_currency ? draft.source_amount ?? draft.amount : draft.amount;
   const edited = form.account_iban !== draft.account_iban
-    || form.amount !== draft.amount
+    || form.amount !== amountValue
     || form.purpose !== draft.purpose
     || form.recipient_iban !== draft.recipient_iban;
 
@@ -160,10 +162,15 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
             <p className="hint">Не удалось загрузить список счетов — укажите IBAN вручную.</p>
           )}
           <label>
-            Сумма, {draft.currency}
+            Сумма, {draft.source_currency || draft.currency}
             <input value={form.amount} required inputMode="decimal" maxLength={24} disabled={lock}
               autoComplete="off" onChange={event => setForm({ ...form, amount: event.target.value })} />
           </label>
+          {draft.source_currency && (
+            <p className="hint">
+              Сумма списания пересчитывается в BYN по официальному курсу НБРБ при сохранении.
+            </p>
+          )}
           <label>
             {internal ? "Счёт зачисления" : "Счёт получателя"}
             {internal && accounts && accounts.length > 0 ? (
@@ -230,6 +237,18 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
                 <dd>{draft.recipient_unp}</dd>
                 <dt>Сумма</dt>
                 <dd className="amount">{formatMoney(draft.amount)} {draft.currency}</dd>
+                {draft.source_currency && draft.source_amount && (
+                  <>
+                    <dt>Конвертация</dt>
+                    <dd className="draft-conversion">
+                      {formatMoney(draft.source_amount)} {draft.source_currency} → {formatMoney(draft.amount)} {draft.currency}
+                      <small>
+                        Курс {draft.rate_source || "НБРБ"} {draft.exchange_rate}
+                        {draft.rate_date ? ` на ${draft.rate_date}` : ""}
+                      </small>
+                    </dd>
+                  </>
+                )}
                 <dt>Счёт списания</dt>
                 <dd className="mono">{draft.account_iban}</dd>
                 <dt>Счёт получателя</dt>

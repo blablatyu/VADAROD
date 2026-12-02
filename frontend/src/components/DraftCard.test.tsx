@@ -27,6 +27,11 @@ const draft: Payment = {
   recipient_iban: "BY02BPSB30121962750139330000",
   amount: "450.00",
   currency: "BYN",
+  source_amount: null,
+  source_currency: "",
+  exchange_rate: null,
+  rate_date: null,
+  rate_source: "",
   purpose: "канцтовары",
   bank_reference: "",
   error_code: "",
@@ -113,6 +118,42 @@ describe("DraftCard", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(onUpdate).toHaveBeenCalledWith(updated);
     expect(screen.queryByLabelText("Сумма, BYN")).not.toBeInTheDocument();
+  });
+
+  it("shows the NBRB conversion and edits the amount in the source currency", async () => {
+    const converted: Payment = {
+      ...draft,
+      amount: "163.95",
+      source_amount: "50.00",
+      source_currency: "USD",
+      exchange_rate: "3.278900",
+      rate_date: "2026-12-03",
+      rate_source: "НБРБ",
+    };
+    vi.spyOn(api, "accounts").mockResolvedValue({
+      accounts: [makeAccount(draft.account_iban, "5000.00", { display_name: "Основной счёт", is_primary: true })],
+    });
+    const update = vi.spyOn(api, "updatePayment").mockResolvedValue({
+      ...converted, source_amount: "100.00", amount: "327.89",
+    });
+    render(<DraftCard clientId={20} draft={converted} onUpdate={() => {}} />);
+
+    expect(screen.getByText("Конвертация")).toBeInTheDocument();
+    expect(screen.getByText(/50,00 USD → 163,95 BYN/)).toBeInTheDocument();
+    expect(screen.getByText(/Курс НБРБ 3\.278900 на 2026-12-03/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Изменить реквизиты черновика" }));
+    const amount = await screen.findByLabelText("Сумма, USD");
+    expect(amount).toHaveValue("50.00");
+    fireEvent.change(amount, { target: { value: "100.00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => expect(update).toHaveBeenCalledWith(20, converted.id, {
+      account_iban: converted.account_iban,
+      amount: "100.00",
+      purpose: converted.purpose,
+      recipient_iban: converted.recipient_iban,
+    }));
   });
 
   it("shows a server validation error and keeps the draft editable", async () => {
