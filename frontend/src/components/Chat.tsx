@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { startVoiceInput, getRecognitionCtor, localRussianVoices, pickRussianVoice } from "../voice";
-import type { ChatReply, Payment, Step } from "../types";
+import type { ChatReply, ContactFields, Payment, Step } from "../types";
 import { DraftCard } from "./DraftCard";
+import { ContactForm } from "./Contacts";
 import { Icon } from "./Icon";
 
 type Message =
@@ -21,7 +22,8 @@ type Props = {
 const STARTERS = [
   "Что ты умеешь?",
   "Как перевести деньги?",
-  "Покажи контакты",
+  "Кому я могу отправить деньги?",
+  "Список моих контактов",
   "Сколько денег на счетах?",
   "Найди последнюю операцию с ООО Альфа",
   "Оцени остаток через 14 дней",
@@ -229,6 +231,20 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
     engine.speak(utterance);
   }
 
+  async function saveContact(fields: ContactFields) {
+    if (sending.current) throw new Error("Дождитесь ответа помощника.");
+    if (!sessionId) throw new Error("Откройте карточку заново командой «Добавить контакт».");
+    sending.current = true;
+    setPending(true);
+    try {
+      const { reply } = await api.saveChatContact(clientId, sessionId, fields);
+      setMessages(items => [...items, { id: nextId.current++, role: "assistant", reply }]);
+    } finally {
+      sending.current = false;
+      setPending(false);
+    }
+  }
+
   async function send(text: string, receipt?: File) {
     const message = text.trim();
     if (!message || sending.current || clearDialog.current?.open) return;
@@ -244,9 +260,11 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
       if (receipt && receipt.size > 2 * 1024 * 1024) throw new ApiError("INVALID_RECEIPT", "Выберите файл чека до 2 МБ.");
       const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId);
       setSessionId(res.session.session_id);
-      setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: res.reply }]);
+      const cancelled = res.reply.draft?.status === "CANCELLED" ? res.reply.draft : null;
+      if (cancelled) updateDraft(cancelled);
+      setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: cancelled ? { ...res.reply, draft: null } : res.reply }]);
       replyText = res.reply.reply;
-      if (res.reply.draft) onPaymentChanged();
+      if (res.reply.draft && !cancelled) onPaymentChanged();
     } catch (err) {
       if (err instanceof ApiError && err.code === "SESSION_NOT_FOUND") setSessionId(undefined);
       const text = err instanceof ApiError ? err.message : "Не удалось получить ответ сервера.";
@@ -438,7 +456,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
           <div className="chat-welcome">
             <span className="welcome-icon"><Icon name="sparkle" /></span>
             <h2>Чем помочь?</h2>
-            <p>Задайте обычный вопрос или поручите мне банковскую задачу.</p>
+            <p>Спросите про счета, операции или переводы.</p>
             <Suggestions items={STARTERS} send={send} />
           </div>
         )}
@@ -454,6 +472,15 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
             {m.reply.steps.length > 0 && <StepTimeline steps={m.reply.steps} />}
             {m.reply.draft && (
               <DraftCard clientId={clientId} draft={m.reply.draft} onUpdate={updateDraft} />
+            )}
+            {m.id === lastReply?.id && m.reply.contact_form && (
+              <ContactForm name={m.reply.contact_form.name} onSave={saveContact} />
+            )}
+            {m.id === lastReply?.id && m.reply.suggestions.includes("Сохранить контакт") && (
+              <div className="chips">
+                <button className="btn btn-primary" type="button" onClick={() => void send("Сохранить контакт")}>Сохранить контакт</button>
+                <button className="btn btn-ghost" type="button" onClick={() => void send("Отменить добавление контакта")}>Отмена</button>
+              </div>
             )}
             {m.reply.suggestions.length > 0 && (
               <Suggestions items={m.reply.suggestions} send={send} />

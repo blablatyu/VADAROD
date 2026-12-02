@@ -89,7 +89,7 @@ def validate_payment(client_id, account_iban, counterparty_id, amount_raw, curre
     else:
         if not client.counterparties.filter(id=counterparty.id).exists():
             checks.append(_check("COUNTERPARTY_NOT_LINKED", "error", f"{counterparty.name} не привязан к клиенту."))
-        cp_ifaces = [a.iban for a in counterparty.accounts.all()]
+        cp_ifaces = [a.iban for a in banking.recipient_accounts(counterparty, client_id)]
         if not cp_ifaces:
             checks.append(_check("RECIPIENT_ACCOUNT_UNAVAILABLE", "error", "У получателя нет счёта в справочнике."))
         elif recipient_iban is None and len(cp_ifaces) > 1:

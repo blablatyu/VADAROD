@@ -7,7 +7,8 @@
 import re
 from decimal import Decimal, InvalidOperation
 
-CP_ID_RE = re.compile(r"CP-\d{3}", re.IGNORECASE)
+CP_ID_RE = re.compile(r"\b(?:CP-\d{3}|CT-[a-f0-9]{16})\b", re.IGNORECASE)
+SCALED_AMOUNT_RE = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(тысяч(?:а|и)?|тыс\.?|миллион(?:а|ов)?)(?!\w)", re.I)
 PAY_ID_RE = re.compile(r"pay_[0-9a-f]{16}", re.IGNORECASE)
 IBAN_RE = re.compile(r"\bBY\d{2}[A-Z0-9]{24}\b", re.IGNORECASE)
 PHONE_RE = re.compile(r"(?<!\d)(?:\+375|375|8[ -]?0)[ ()-]*\d{2}[ ()-]*\d{3}[ -]*\d{2}[ -]*\d{2}(?!\d)")
@@ -151,6 +152,11 @@ def _clean_fillers(text):
     return re.sub(r"[\s,]+пожалуйста\s*([.!?]?)$", r"\1", text, flags=re.IGNORECASE)
 
 
+def _scaled_number(match):
+    scale = 1000000 if match[2].lower().startswith("миллион") else 1000
+    return format(Decimal(match[1].replace(",", ".")) * scale, "f")
+
+
 def _amount(text):
     text = PHONE_RE.sub(" ", text)
     cleaned = IBAN_RE.sub(" ", PAY_ID_RE.sub(" ", CP_ID_RE.sub(" ", text)))
@@ -195,7 +201,8 @@ def _bare_name(text):
 
 
 def parse(text):
-    t = _spoken_numbers(_clean_fillers((text or "").strip()))
+    t = _clean_fillers((text or "").strip())
+    t = _spoken_numbers(SCALED_AMOUNT_RE.sub(_scaled_number, t))
     low = _norm(t)
     result = {
         "intent": "UNKNOWN",
@@ -252,7 +259,8 @@ def parse(text):
     elif re.search(r"\b(?:месяц|30 суток)\b", low):
         result["days"] = 30
 
-    if re.search(r"\bконтакты\b|\bсписок получателей\b|\bкому (?:могу |можно )?перевести\b", low):
+    if re.search(r"\bконтакты\b|\bсписок (?:моих |сохраненных )?(?:контактов|получателей)\b"
+                 r"|\bкому (?:я )?(?:могу |можно )?(?:перевести|отправить|перечислить)\b", low):
         result["intent"] = "CONTACTS"
     elif re.search(r"почему|причин", low) and re.search(
         r"отклон|отказ|ошиб|не прош|не исполн|не удал|заблок|лимит", low
@@ -291,6 +299,8 @@ def parse(text):
         low,
     ):
         result["intent"] = "TRANSACTIONS"
+    elif result["amount"] is not None and (name or cp or phone or re.search(r"\bна\s+[а-яa-z]", low)):
+        result["intent"] = "PREPARE_PAYMENT"
     elif re.search(r"найди|найти|реквизит|контрагент|получател|кто такой", low) or name or cp or phone:
         result["intent"] = "FIND_COUNTERPARTY"
     elif re.search(r"помощ|помоч|помог|поможет|умеешь|что можешь|кто ты|справк|help|команд", low):
@@ -300,6 +310,14 @@ def parse(text):
 
     if result["intent"] in ("FIND_COUNTERPARTY", "PREPARE_PAYMENT") and not result["counterparty_query"]:
         result["counterparty_query"] = _bare_name(t)
+    if result["intent"] in {"PREPARE_PAYMENT", "FIND_COUNTERPARTY"} and _norm(result["counterparty_query"]) in {"маме", "маму", "мамы"}:
+        result["counterparty_query"] = "Мама"
+    if result["intent"] == "TRANSACTIONS" and not (result["counterparty_query"] or result["counterparty_id"]):
+        target = re.search(r"\b(?:операци\w*|плат[её]ж\w*|перевод\w*)\s+(?:с\s+|для\s+|в пользу\s+)?(.+)", t, re.I)
+        if target:
+            candidate = re.split(r"\s+за\s+|\s+с\s+\d", target[1], maxsplit=1, flags=re.I)[0].strip(" .!?")
+            if candidate and not re.match(r"^(?:за\b|\d|вчера\b|сегодня\b|на\s+неделе\b|по\s+счет)", _norm(candidate)):
+                result["counterparty_query"] = candidate
     if result["intent"] in {"FIND_COUNTERPARTY", "PREPARE_PAYMENT", "REPEAT_PAYMENT", "TRANSACTIONS"}:
         unp = re.search(r"\bУНП\s*(\d{9})\b", t, re.IGNORECASE)
         if unp:

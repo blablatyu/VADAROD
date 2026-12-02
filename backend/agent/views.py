@@ -41,6 +41,21 @@ def chat(request):
 
 
 @api(["POST"])
+def chat_contact(request):
+    data = json_body(request)
+    client_id = require_int(data, "client_id")
+    session_id = require_str(data, "session_id", max_length=40)
+    session = _get_session(session_id, client_id)
+    fields = {
+        "name": require_str(data, "name", max_length=120),
+        "unp": require_str(data, "unp", max_length=9),
+        "iban": require_str(data, "iban", max_length=28).upper(),
+    }
+    reply = orchestrator.save_contact(session, fields)
+    return ok({"session": _session_payload(session), "reply": reply})
+
+
+@api(["POST"])
 def receipt(request):
     client_id = query_int(request, "client_id")
     get_client(client_id)
@@ -57,6 +72,15 @@ def session_detail(request, session_id):
         ChatSession.objects.filter(id=session_id, client_id=client_id).delete()
         return ok({"cleared": True})
     return ok(_session_payload(_get_session(session_id, client_id)))
+
+
+@api(["GET"])
+def session_trace(request, session_id):
+    session = _get_session(session_id, query_int(request, "client_id"))
+    events = session.tool_events.order_by("-id").values(
+        "created_at", "request_id", "tool", "http_status", "error_code", "payment_id", "outcome",
+    )[:100]
+    return ok({"events": list(reversed(events)), "simulated": True})
 
 
 @api(["GET"])

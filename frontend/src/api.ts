@@ -3,6 +3,8 @@ import type {
   BankTransaction,
   ChatResponse,
   Client,
+  Contact,
+  ContactFields,
   Payment,
   SpeechStatus,
 } from "./types";
@@ -34,6 +36,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  contacts: (clientId: number) => request<{ counterparties: Contact[] }>(`/v1/counterparties?client_id=${clientId}`),
+  saveContact: (clientId: number, fields: ContactFields | { contact_id: string; iban: string }) =>
+    request<{ saved: boolean }>(`/v1/counterparties?client_id=${clientId}`, {
+      method: "POST", body: JSON.stringify(fields),
+    }),
+  saveChatContact: (clientId: number, sessionId: string, fields: ContactFields) =>
+    request<ChatResponse>("/v1/chat/contact", {
+      method: "POST", body: JSON.stringify({ client_id: clientId, session_id: sessionId, ...fields }),
+    }),
   transactions: (clientId: number) =>
     request<{ transactions: BankTransaction[] }>(`/v1/transactions?client_id=${clientId}`),
   clients: () => request<{ clients: Client[] }>("/v1/clients"),

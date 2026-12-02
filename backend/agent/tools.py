@@ -78,6 +78,7 @@ def _get_transactions(args, ctx):
         "transactions": banking.list_transactions(
             args["client_id"], date_from=date_from, date_to=date_to, limit=args.get("limit", 50),
             query=args.get("query"), direction=args.get("direction"),
+            transaction_id=args.get("transaction_id"), exact_counterparty=args.get("exact_counterparty", False),
         ),
         "date_from": date_from,
         "date_to": date_to,
@@ -85,7 +86,9 @@ def _get_transactions(args, ctx):
 
 
 def _get_counterparties(args, ctx):
-    return {"counterparties": banking.search_counterparties(args["client_id"], args.get("query", ""))}
+    return {"counterparties": banking.search_counterparties(
+        args["client_id"], args.get("query", ""), linked_only=args.get("linked_only", False),
+    )}
 
 
 def _validate_payment(args, ctx):
@@ -131,11 +134,11 @@ SPECS = {
         _get_transactions, True, "Получить исполненные операции",
         {"client_id": ("int", True), "days": ("int", False), "date_from": ("str", False),
          "date_to": ("str", False), "limit": ("int", False), "query": ("str", False),
-         "direction": ("str", False)},
+         "direction": ("str", False), "transaction_id": ("int", False), "exact_counterparty": ("bool", False)},
     ),
     "get_counterparties": (
         _get_counterparties, True, "Найти контрагента в справочнике",
-        {"client_id": ("int", True), "query": ("str", False)},
+        {"client_id": ("int", True), "query": ("str", False), "linked_only": ("bool", False)},
     ),
     "validate_payment": (
         _validate_payment, True, "Проверить платёж (без создания)",
@@ -173,6 +176,10 @@ def _validate_args(name, raw):
             continue
         if kind == "int":
             clean[key] = _int(value, key)
+        elif kind == "bool":
+            if not isinstance(value, bool):
+                raise ApiError("INVALID_ARGUMENT", f"Параметр «{key}» должен быть логическим.", 400)
+            clean[key] = value
         elif kind == "iban":
             clean[key] = _iban_arg(value, key)
         else:

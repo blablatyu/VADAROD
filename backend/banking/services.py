@@ -1,7 +1,9 @@
 
 from common.http import ApiError, money
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from uuid import uuid4
 from decimal import Decimal
 import re
 
@@ -49,15 +51,20 @@ def get_balance(client_id, iban):
     }
 
 
-def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=None, direction=None):
+def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=None, direction=None,
+                      transaction_id=None, exact_counterparty=False):
     get_client(client_id)
+    if settings.MOCK_BANK_READ_MODE == "error":
+        raise ApiError("BANK_READ_UNAVAILABLE", "Демо-банк временно не может открыть историю.", 500)
     qs = BankTransaction.objects.filter(client_id=client_id)
+    if transaction_id is not None:
+        qs = qs.filter(pk=transaction_id)
     if date_from:
         qs = qs.filter(date__gte=date_from)
     if date_to:
         qs = qs.filter(date__lte=date_to)
     if query:
-        qs = qs.filter(counterparty_name__icontains=query)
+        qs = qs.filter(counterparty_name=query) if exact_counterparty else qs.filter(counterparty_name__icontains=query)
     if direction:
         qs = qs.filter(direction=direction)
     return [
@@ -98,14 +105,62 @@ def _demo_phone(counterparty_id):
     return f"+3750000{suffix.zfill(5)}" if suffix.isascii() and suffix.isdigit() else ""
 
 
-def search_counterparties(client_id, query=""):
+def create_demo_contact(client_id, name, unp, iban):
+    from .models import CounterpartyAccount
+    if not 2 <= len(name) <= 120 or not re.fullmatch(r"[0-9]{9}", unp) or not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
+        raise ApiError("INVALID_CONTACT", "Укажите имя, УНП из девяти цифр и белорусский IBAN из 28 символов.")
+    client = get_client(client_id)
+    try:
+        with transaction.atomic():
+            contact = Counterparty.objects.create(id=f"CT-{uuid4().hex[:16]}", owner=client, name=name, unp=unp)
+            CounterpartyAccount.objects.create(counterparty=contact, iban=iban)
+            client.counterparties.add(contact)
+    except IntegrityError as exc:
+        raise ApiError("CONTACT_EXISTS", "Счёт уже есть в демо-справочнике. Найдите контакт по названию.", 409) from exc
+    return contact
+
+
+def _contact_name(value):
+    value = value.casefold().replace("ё", "е")
+    return re.sub(r"^(?:ооо|оао|зао|ип|руп|уп|одо)\s+", "", value).strip(' «»"')
+
+
+def recipient_accounts(counterparty, client_id):
+    return counterparty.accounts.filter(Q(owner__isnull=True) | Q(owner_id=client_id))
+
+
+def add_demo_contact_account(client_id, contact_id, iban):
+    from .models import CounterpartyAccount
+    if not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
+        raise ApiError("INVALID_CONTACT", "Введите белорусский демо-IBAN из 28 символов.")
+    contact = get_client(client_id).counterparties.filter(pk=contact_id).first()
+    if contact is None:
+        raise ApiError("CONTACT_NOT_FOUND", "Контакт не найден в справочнике профиля.", 404)
+    try:
+        with transaction.atomic():
+            if not recipient_accounts(contact, client_id).filter(iban=iban).exists():
+                CounterpartyAccount.objects.get_or_create(counterparty=contact, owner_id=client_id, iban=iban)
+    except IntegrityError as exc:
+        raise ApiError("CONTACT_EXISTS", "Этот IBAN уже принадлежит другой записи.", 409) from exc
+
+
+def search_counterparties(client_id, query="", linked_only=False):
     client = get_client(client_id)
     linked_ids = set(client.counterparties.values_list("id", flat=True))
-    qs = Counterparty.objects.prefetch_related("accounts")
+    qs = Counterparty.objects.filter(Q(owner__isnull=True) | Q(owner_id=client_id)).prefetch_related("accounts")
+    if linked_only:
+        qs = qs.filter(pk__in=linked_ids)
     if query:
         q = query.strip().lower()
-        qs = [c for c in qs if q in c.id.lower() or q in c.name.lower() or q == c.unp
-              or (c.id in linked_ids and q == _demo_phone(c.id))]
+        candidates = list(qs)
+        name = _contact_name(query)
+        exact = [c for c in candidates if q == c.id.lower() or (name and name == _contact_name(c.name))
+                 or q == c.unp or (c.id in linked_ids and q == _demo_phone(c.id))]
+        qs = exact or [c for c in candidates if name and name in _contact_name(c.name)]
+        if not qs and len(name) >= 4 and name[-1] in "еуы":
+            qs = [c for c in candidates if _contact_name(c.name) == name[:-1] + "а"]
+        if not qs and len(name) >= 5 and name.endswith("ой"):
+            qs = [c for c in candidates if _contact_name(c.name) == name[:-2] + "а"]
     else:
         qs = list(qs)
     return [
@@ -113,7 +168,7 @@ def search_counterparties(client_id, query=""):
             "id": c.id,
             "name": c.name,
             "unp": c.unp,
-            "accounts": [a.iban for a in c.accounts.all()],
+            "accounts": [a.iban for a in recipient_accounts(c, client_id)],
             "linked": c.id in linked_ids,
             "demo_phone": _demo_phone(c.id) if c.id in linked_ids else "",
             "bank": "ОАО «СБЕР БАНК» Г.МИНСК",
