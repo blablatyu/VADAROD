@@ -121,6 +121,29 @@ def _get_payment_status(args, ctx):
     return {"payment": payments.get_payment(args["payment_id"], args["client_id"])}
 
 
+def _get_payments(args, ctx):
+    return {"payments": payments.list_payments(args["client_id"], args.get("limit", 20))}
+
+
+def _update_payment_draft(args, ctx):
+    changes = {
+        key: args[key]
+        for key in payments.EDITABLE_FIELDS
+        if key in args
+    }
+    return {"draft": payments.update_payment_draft(args["payment_id"], args["client_id"], **changes)}
+
+
+def _delete_contact(args, ctx):
+    if args.get("confirmed") is not True:
+        raise ApiError(
+            "CONFIRMATION_REQUIRED",
+            "Удаление контакта требует отдельного подтверждения пользователя в интерфейсе.",
+            400,
+        )
+    return {"deleted_contact": banking.delete_demo_contact(args["client_id"], args["contact_id"])}
+
+
 SPECS = {
     "get_accounts": (
         _get_accounts, True, "Получить бизнес-счета клиента",
@@ -153,6 +176,20 @@ SPECS = {
     "get_payment_status": (
         _get_payment_status, True, "Получить статус платежа",
         {"client_id": ("int", True), "payment_id": ("str", True)},
+    ),
+    "get_payments": (
+        _get_payments, True, "Получить последние платежи и черновики",
+        {"client_id": ("int", True), "limit": ("int", False)},
+    ),
+    "update_payment_draft": (
+        _update_payment_draft, False, "Изменить черновик платежа (без списания)",
+        {"client_id": ("int", True), "payment_id": ("str", True), "account_iban": ("iban", False),
+         "amount": ("str", False), "currency": ("str", False), "recipient_iban": ("iban", False),
+         "purpose": ("str", False)},
+    ),
+    "delete_contact": (
+        _delete_contact, False, "Удалить контакт из справочника (после подтверждения)",
+        {"client_id": ("int", True), "contact_id": ("str", True), "confirmed": ("bool", True)},
     ),
 }
 

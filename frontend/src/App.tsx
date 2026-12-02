@@ -5,7 +5,9 @@ import { Contacts } from "./components/Contacts";
 import { localRussianVoices, sortRussianVoices } from "./voice";
 import { formatMoney, Home, TransactionList } from "./components/Home";
 import { Icon, type IconName } from "./components/Icon";
-import type { Account, BankTransaction, Client, Payment, SpeechStatus } from "./types";
+import type {
+  Account, AssistantPermissions, AssistantStatus, BankTransaction, Client, Payment, SpeechStatus,
+} from "./types";
 
 type Tab = "home" | "history" | "payments" | "assistant" | "contacts" | "settings";
 type SettingsSection = "assistant" | "appearance";
@@ -36,6 +38,42 @@ const THEMES: { id: Theme; label: string; icon: IconName }[] = [
   { id: "light", label: "Светлая", icon: "sun" },
   { id: "dark", label: "Тёмная", icon: "moon" },
 ];
+const PERMISSIONS_KEY = "demo-assistant-permissions";
+const SHOW_STEPS_KEY = "demo-assistant-show-steps";
+const DEFAULT_PERMISSIONS: AssistantPermissions = {
+  contacts_create: true,
+  contacts_delete: true,
+  draft_edit: true,
+};
+const FALLBACK_CAPABILITIES: AssistantStatus["capabilities"] = [
+  {
+    key: "contacts_create", title: "Создание контактов", enabled: true,
+    description: "Ассистент предлагает карточку контакта и сохраняет её только после кнопки «Сохранить контакт».",
+  },
+  {
+    key: "contacts_delete", title: "Удаление контактов", enabled: true,
+    description: "Ассистент может предложить удалить контакт, но удаление — только по отдельной кнопке в чате.",
+  },
+  {
+    key: "draft_edit", title: "Редактирование черновика", enabled: true,
+    description: "Можно изменить счёт списания, сумму, назначение и счёт получателя до подтверждения платежа.",
+  },
+];
+
+function loadPermissions(): AssistantPermissions {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(PERMISSIONS_KEY) ?? "{}");
+    if (!saved || typeof saved !== "object") return { ...DEFAULT_PERMISSIONS };
+    const values = saved as Record<string, unknown>;
+    return {
+      contacts_create: typeof values.contacts_create === "boolean" ? values.contacts_create : true,
+      contacts_delete: typeof values.contacts_delete === "boolean" ? values.contacts_delete : true,
+      draft_edit: typeof values.draft_edit === "boolean" ? values.draft_edit : true,
+    };
+  } catch {
+    return { ...DEFAULT_PERMISSIONS };
+  }
+}
 
 function useTheme() {
   const [theme, setTheme] = useState<Theme>(() => {
@@ -96,6 +134,23 @@ export function App() {
       return Array.isArray(saved) ? saved.filter((id): id is number => Number.isInteger(id)) : [];
     } catch { return []; }
   });
+  const [permissions, setPermissions] = useState<AssistantPermissions>(loadPermissions);
+  const [showSteps, setShowSteps] = useState(() => localStorage.getItem(SHOW_STEPS_KEY) !== "0");
+  useEffect(() => {
+    localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(permissions));
+  }, [permissions]);
+  useEffect(() => {
+    localStorage.setItem(SHOW_STEPS_KEY, showSteps ? "1" : "0");
+  }, [showSteps]);
+  const [assistantInfo, setAssistantInfo] = useState<AssistantStatus | null>(null);
+  useEffect(() => {
+    if (clientId === null) return;
+    let active = true;
+    api.assistantStatus(clientId)
+      .then(status => { if (active) setAssistantInfo(status); })
+      .catch(() => { if (active) setAssistantInfo(null); });
+    return () => { active = false; };
+  }, [clientId]);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<{ text: string }>();
@@ -186,6 +241,16 @@ export function App() {
     setPrompt(undefined);
   }
 
+  function togglePermission(key: keyof AssistantPermissions) {
+    setPermissions(current => ({ ...current, [key]: !current[key] }));
+  }
+
+  const capabilities = assistantInfo?.capabilities?.length ? assistantInfo.capabilities : FALLBACK_CAPABILITIES;
+  const enabledCapabilities = capabilities.filter(capability => permissions[capability.key]).length;
+  const assistantMode = assistantInfo?.llm_configured
+    ? `Модель: ${assistantInfo.model || assistantInfo.provider}`
+    : "Демо-правила без LLM";
+
   const client = clients.find((candidate) => candidate.id === clientId);
   const data = overview?.clientId === clientId ? overview : null;
   const activeTab = TABS.findIndex((item) => item.id === (tab === "contacts" ? "payments" : tab));
@@ -209,6 +274,52 @@ export function App() {
         </span>
         <span className="switch-track" aria-hidden="true" />
       </button>
+      <div className="assistant-mode">
+        <span className="settings-card-icon"><Icon name="sparkle" /></span>
+        <span className="assistant-mode-text">
+          <strong>{assistantMode}</strong>
+          <small>
+            {assistantInfo?.llm_configured
+              ? "Ответы формирует подключённая модель, действия проверяет сервер."
+              : "Сценарии и демо-ответы работают без ключа модели."}
+          </small>
+        </span>
+      </div>
+      <div className="assistant-facts" aria-label="Параметры демо-банка">
+        <span>Валюта: {assistantInfo?.currency ?? "BYN"}</span>
+        <span>Лимит платежа: {assistantInfo ? formatMoney(assistantInfo.payment_limit) : "—"} {assistantInfo?.currency ?? "BYN"}</span>
+      </div>
+      <h2 className="control-label assistant-section-label">
+        Возможности · {enabledCapabilities} из {capabilities.length}
+      </h2>
+      <div className="capability-list">
+        {capabilities.map(capability => (
+          <button key={capability.key} type="button" className="switch-row capability-row" role="switch"
+            aria-checked={permissions[capability.key]} onClick={() => togglePermission(capability.key)}>
+            <span className="switch-text">
+              <strong>{capability.title}</strong>
+              <small>{capability.description}</small>
+            </span>
+            <span className="switch-track" aria-hidden="true" />
+          </button>
+        ))}
+        <button type="button" className="switch-row capability-row" role="switch" aria-checked={showSteps}
+          onClick={() => setShowSteps(value => !value)}>
+          <span className="switch-text">
+            <strong>Показывать шаги</strong>
+            <small>Инструменты и результаты выполнения под ответом помощника.</small>
+          </span>
+          <span className="switch-track" aria-hidden="true" />
+        </button>
+      </div>
+      <div className="assistant-locked">
+        <span className="settings-card-icon"><Icon name="shield" /></span>
+        <span className="switch-text">
+          <strong>Подтверждение платежа</strong>
+          <small>Всегда отдельной кнопкой в карточке. Ни модель, ни текст «подтверждаю» не заменяют действие пользователя.</small>
+        </span>
+        <span className="settings-badge">Всегда</span>
+      </div>
       <label className="voice-setting">
         Голос помощника
         <select value={selectValue}
@@ -415,7 +526,9 @@ export function App() {
                           <span className="settings-card-icon"><Icon name="sparkle" /></span>
                           <span className="settings-item-text">
                             <strong>ИИ-помощник</strong>
-                            <small>{assistantEnabled ? "Включён: чат, голос и озвучивание ответов" : "Выключен · обычный функционал банка"}</small>
+                            <small>{assistantEnabled
+                              ? `Включён · возможностей: ${enabledCapabilities} из ${capabilities.length}`
+                              : "Выключен · обычный функционал банка"}</small>
                           </span>
                           <span className={`settings-state ${assistantEnabled ? "is-on" : ""}`}>
                             {assistantEnabled ? "Вкл." : "Выкл."}
@@ -505,8 +618,9 @@ export function App() {
                   {assistantEnabled
                     ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri}
                         voiceRate={voiceSpeed / 100 * NORMAL_VOICE_RATE}
-                        serverVoiceAvailable={Boolean(speechStatus?.available)} onPaymentChanged={refresh}
-                        onBack={() => setTab("home")} />
+                        serverVoiceAvailable={Boolean(speechStatus?.available)}
+                        permissions={permissions} showSteps={showSteps}
+                        onPaymentChanged={refresh} onBack={() => setTab("home")} />
                     : <div className="assistant-off">
                         <span className="welcome-icon"><Icon name="building" /></span>
                         <h1 className="page-title">Обычный функционал банка</h1>

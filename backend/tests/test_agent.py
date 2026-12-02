@@ -67,6 +67,28 @@ class ParserTests(SimpleTestCase):
         self.assertEqual(parser.parse("оплати альфа пятьсот сорок пять рублей")["amount"], "545")
         self.assertEqual(parser.parse("покажи операции за семь дней")["intent"], "TRANSACTIONS")
 
+    def test_draft_edit_extracts_account_and_amount(self):
+        intent = parser.parse("измени счёт списания на 0020 и сумму на 30")
+        self.assertEqual(intent["intent"], "EDIT_PAYMENT")
+        self.assertEqual(intent["account_hint"], "0020")
+        self.assertEqual(intent["amount"], "30")
+
+    def test_new_payment_keeps_source_account_as_hint(self):
+        intent = parser.parse("переведи 100 со счёта 0010 на ООО Альфа за аренду")
+        self.assertEqual(intent["intent"], "PREPARE_PAYMENT")
+        self.assertEqual(intent["account_hint"], "0010")
+        self.assertEqual(intent["amount"], "100")
+        self.assertEqual(intent["purpose"], "аренду")
+
+    def test_contact_delete_and_payment_list_intents(self):
+        delete = parser.parse("удали контакт ООО Альфа")
+        self.assertEqual(delete["intent"], "DELETE_CONTACT")
+        self.assertEqual(delete["counterparty_query"], "ООО Альфа")
+        self.assertEqual(parser.parse("покажи мои платежи")["intent"], "LIST_PAYMENTS")
+
+    def test_generic_refresh_is_not_draft_edit(self):
+        self.assertEqual(parser.parse("обнови остаток по счёту")["intent"], "BALANCE")
+
 
 class PronunciationTests(SimpleTestCase):
     def test_amounts_are_spoken_with_correct_morphology(self):
@@ -660,3 +682,128 @@ class AgentFlowTests(TestCase):
             self.assertIn("Получатель — Мама", found["reply"])
             self.assertNotIn("contact_form", found)
             model.assert_not_called()
+
+    def test_prepare_respects_explicit_source_account(self):
+        reply = self._say("Подготовь перевод 20 BYN на ООО Альфа за бумагу с счёта 0020")
+        draft = reply["draft"]
+        self.assertTrue(draft["account_iban"].endswith("0020"))
+        self.assertEqual(draft["amount"], "20.00")
+        self.assertEqual(draft["purpose"], "бумагу")
+        self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
+
+    def test_chat_edits_draft_source_account_without_debit(self):
+        from payments import services as payment_services
+
+        first = self._say("Подготовь перевод 20 BYN на ООО Альфа за бумагу")["draft"]
+        self.assertTrue(first["account_iban"].endswith("0010"))
+        before = Account.objects.get(client_id=CLIENT_20, iban=first["account_iban"]).balance
+
+        reply = self._say("измени счёт списания на 0020 и сумму на 30")
+
+        edited = reply["draft"]
+        self.assertTrue(edited["account_iban"].endswith("0020"))
+        self.assertEqual(edited["amount"], "30.00")
+        self.assertEqual(edited["status"], PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(Account.objects.get(client_id=CLIENT_20, iban=first["account_iban"]).balance, before)
+        self.assertEqual(payment_services.get_payment(first["id"], CLIENT_20)["amount"], "30.00")
+
+    def test_invalid_draft_edit_returns_previous_card_and_keeps_data(self):
+        draft = self._say("Подготовь перевод 20 BYN на ООО Альфа за бумагу")["draft"]
+        reply = self._say("измени сумму черновика на 999999")
+        self.assertIn("Черновик не изменён", reply["reply"])
+        self.assertEqual(reply["draft"]["amount"], "20.00")
+        self.assertEqual(Payment.objects.get(pk=draft["id"]).amount, 20)
+
+    def test_edit_after_confirmation_is_explained_without_new_draft(self):
+        from payments import services as payment_services
+
+        draft = self._say("Подготовь перевод 20 BYN на ООО Альфа за бумагу")["draft"]
+        payment_services.confirm_payment(draft["id"], CLIENT_20, "key-agent-edit", confirmed=True)
+        reply = self._say("измени сумму черновика на 100")
+        self.assertIn("изменить нельзя", reply["reply"])
+        self.assertIsNone(reply["draft"])
+
+    def test_list_payments_returns_latest_draft_card(self):
+        draft = self._say("Подготовь перевод 20 BYN на ООО Альфа за бумагу")["draft"]
+        reply = self._say("покажи мои платежи")
+        self.assertIn(draft["id"], reply["reply"])
+        self.assertIn("Ожидает подтверждения", reply["reply"])
+        self.assertEqual(reply["draft"]["id"], draft["id"])
+
+    def test_contact_delete_is_proposed_and_requires_separate_button(self):
+        from banking.services import search_counterparties
+
+        reply = self._say("удали контакт ООО Альфа")
+        self.assertEqual(reply["contact_delete"]["id"], "CP-001")
+        self.assertIn("Удалить контакт", reply["contact_delete"]["confirm_label"])
+        self.assertTrue(any(
+            link["id"] == "CP-001" for link in search_counterparties(CLIENT_20, "", linked_only=True)
+        ))
+
+        session_id = self.session.pk
+        refused = self.client.post("/api/v1/chat/contact/delete", {
+            "client_id": CLIENT_20, "session_id": session_id, "contact_id": "CP-001", "confirmed": False,
+        }, content_type="application/json")
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(refused.json()["error"]["code"], "CONFIRMATION_REQUIRED")
+
+        deleted = self.client.post("/api/v1/chat/contact/delete", {
+            "client_id": CLIENT_20, "session_id": session_id, "contact_id": "CP-001", "confirmed": True,
+        }, content_type="application/json")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertIn("убран", deleted.json()["reply"]["reply"])
+        self.assertNotIn("CP-001", {
+            link["id"] for link in search_counterparties(CLIENT_20, "", linked_only=True)
+        })
+
+    def test_delete_contact_endpoint_blocks_active_draft_and_disabled_permission(self):
+        draft = self._say("Подготовь перевод 20 BYN на ООО Альфа за бумагу")["draft"]
+        active = self.client.post("/api/v1/chat/contact/delete", {
+            "client_id": CLIENT_20, "session_id": self.session.pk, "contact_id": "CP-001", "confirmed": True,
+        }, content_type="application/json")
+        self.assertEqual(active.status_code, 409)
+        self.assertEqual(active.json()["error"]["code"], "CONTACT_HAS_ACTIVE_PAYMENT")
+        self.assertTrue(Payment.objects.filter(pk=draft["id"]).exists())
+
+        disabled = self.client.post("/api/v1/chat/contact/delete", {
+            "client_id": CLIENT_20, "session_id": self.session.pk, "contact_id": "CP-001",
+            "confirmed": True, "permissions": {"contacts_delete": False},
+        }, content_type="application/json")
+        self.assertEqual(disabled.status_code, 403)
+        self.assertEqual(disabled.json()["error"]["code"], "CAPABILITY_DISABLED")
+
+    def test_disabled_capabilities_are_explained_without_actions(self):
+        orchestrator.save_permissions(self.session, {
+            "contacts_create": False, "contacts_delete": False, "draft_edit": False,
+        })
+        self.assertIn("отключена", self._say("Добавить контакт Мама")["reply"])
+        self.assertIn("отключена", self._say("удали контакт ООО Альфа")["reply"])
+        self.assertIn("отключена", self._say("измени сумму черновика на 100")["reply"])
+        self.assertFalse(Payment.objects.exists())
+
+    def test_permissions_are_validated_and_status_reports_capabilities(self):
+        invalid = self.client.post("/api/v1/chat", {
+            "client_id": CLIENT_20, "message": "Покажи баланс", "permissions": {"draft_edit": "yes"},
+        }, content_type="application/json")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(invalid.json()["error"]["code"], "INVALID_ARGUMENT")
+
+        status = self.client.get(f"/api/v1/chat/status?client_id={CLIENT_20}&session_id={self.session.pk}")
+        self.assertEqual(status.status_code, 200)
+        body = status.json()
+        self.assertEqual(body["mode"], "demo-rules")
+        self.assertTrue(body["confirmation_required"])
+        self.assertEqual(body["currency"], "BYN")
+        self.assertEqual(body["payment_limit"], "10000.00")
+        self.assertEqual({item["key"] for item in body["capabilities"]}, {
+            "contacts_create", "contacts_delete", "draft_edit",
+        })
+
+        saved = self.client.post("/api/v1/chat", {
+            "client_id": CLIENT_20, "message": "Покажи баланс", "permissions": {"draft_edit": False},
+        }, content_type="application/json")
+        self.assertEqual(saved.status_code, 200)
+        session = saved.json()["session"]
+        status = self.client.get(f"/api/v1/chat/status?client_id={CLIENT_20}&session_id={session['session_id']}")
+        self.assertFalse(status.json()["permissions"]["draft_edit"])
+        self.assertTrue(status.json()["permissions"]["contacts_create"])

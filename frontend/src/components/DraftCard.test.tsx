@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { Payment } from "../types";
 import { DraftCard } from "./DraftCard";
 import { sumBalances } from "./Home";
+
+const secondAccount = "BY03BPSB30121692710539330020";
 
 const draft: Payment = {
   id: "pay_0123456789abcdef",
@@ -51,6 +53,62 @@ describe("DraftCard", () => {
     expect(id).toBe(draft.id);
     expect(key).toMatch(/^idem_[0-9a-f]+$/);
     expect(onUpdate.mock.calls[0][0].status).toBe("SUCCEEDED");
+  });
+
+  it("saves draft changes through PATCH without executing the payment", async () => {
+    vi.spyOn(api, "accounts").mockResolvedValue({
+      accounts: [
+        { iban: draft.account_iban, client_id: 20, balance: "5000.00", currency: "BYN", note: "", simulated: true },
+        { iban: secondAccount, client_id: 20, balance: "19830.00", currency: "BYN", note: "", simulated: true },
+      ],
+    });
+    const updated = { ...draft, account_iban: secondAccount, amount: "125.25", purpose: "материалы" };
+    const update = vi.spyOn(api, "updatePayment").mockResolvedValue(updated);
+    const confirm = vi.spyOn(api, "confirm");
+    const onUpdate = vi.fn();
+    render(<DraftCard clientId={20} draft={draft} onUpdate={onUpdate} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Изменить реквизиты черновика" }));
+    const account = await screen.findByRole("combobox", { name: "Счёт списания" });
+    fireEvent.change(account, { target: { value: secondAccount } });
+    fireEvent.change(screen.getByLabelText("Сумма, BYN"), { target: { value: "125.25" } });
+    fireEvent.change(screen.getByLabelText("Назначение"), { target: { value: "материалы" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update).toHaveBeenCalledWith(20, draft.id, {
+      account_iban: secondAccount,
+      amount: "125.25",
+      purpose: "материалы",
+      recipient_iban: draft.recipient_iban,
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onUpdate).toHaveBeenCalledWith(updated);
+    expect(screen.queryByLabelText("Сумма, BYN")).not.toBeInTheDocument();
+  });
+
+  it("shows a server validation error and keeps the draft editable", async () => {
+    vi.spyOn(api, "accounts").mockResolvedValue({
+      accounts: [
+        { iban: draft.account_iban, client_id: 20, balance: "5000.00", currency: "BYN", note: "", simulated: true },
+      ],
+    });
+    vi.spyOn(api, "updatePayment").mockRejectedValue(
+      new ApiError("LIMIT_EXCEEDED", "Черновик не изменён. Превышен лимит платежа."),
+    );
+    const confirm = vi.spyOn(api, "confirm");
+    const onUpdate = vi.fn();
+    render(<DraftCard clientId={20} draft={draft} onUpdate={onUpdate} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Изменить реквизиты черновика" }));
+    await screen.findByRole("combobox", { name: "Счёт списания" });
+    fireEvent.change(screen.getByLabelText("Сумма, BYN"), { target: { value: "10000.01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Черновик не изменён");
+    expect(screen.getByLabelText("Сумма, BYN")).toHaveValue("10000.01");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onUpdate).not.toHaveBeenCalled();
   });
 });
 

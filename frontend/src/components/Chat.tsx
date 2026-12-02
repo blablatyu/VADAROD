@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { startVoiceInput, getRecognitionCtor, isMaleRussianVoice, localRussianVoices, pickRussianVoice } from "../voice";
-import type { ChatReply, ContactFields, Payment, Step } from "../types";
+import type { AssistantPermissions, ChatReply, ContactDeleteProposal, ContactFields, Payment, Step } from "../types";
 import { DraftCard } from "./DraftCard";
 import { ContactForm } from "./Contacts";
 import { Icon } from "./Icon";
@@ -16,6 +16,8 @@ type Props = {
   voiceUri: string;
   voiceRate: number;
   serverVoiceAvailable: boolean;
+  permissions?: AssistantPermissions;
+  showSteps?: boolean;
   onPaymentChanged: () => void;
   onBack?: () => void;
 };
@@ -38,7 +40,7 @@ function loadDialogue(key: string): { sessionId?: string; messages: Message[] } 
   return { messages: [] };
 }
 
-export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailable, onPaymentChanged, onBack }: Props) {
+export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailable, permissions, showSteps = true, onPaymentChanged, onBack }: Props) {
   const storageKey = `demo-assistant-dialogue-${clientId}`;
   const [saved] = useState(() => loadDialogue(storageKey));
   const [messages, setMessages] = useState<Message[]>(saved.messages);
@@ -239,7 +241,21 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
     sending.current = true;
     setPending(true);
     try {
-      const { reply } = await api.saveChatContact(clientId, sessionId, fields);
+      const { reply } = await api.saveChatContact(clientId, sessionId, fields, permissions);
+      setMessages(items => [...items, { id: nextId.current++, role: "assistant", reply }]);
+    } finally {
+      sending.current = false;
+      setPending(false);
+    }
+  }
+
+  async function deleteContact(proposal: ContactDeleteProposal) {
+    if (sending.current) throw new Error("Дождитесь ответа помощника.");
+    if (!sessionId) throw new Error("Сессия чата не найдена. Откройте чат заново.");
+    sending.current = true;
+    setPending(true);
+    try {
+      const { reply } = await api.deleteChatContact(clientId, sessionId, proposal.id, permissions);
       setMessages(items => [...items, { id: nextId.current++, role: "assistant", reply }]);
     } finally {
       sending.current = false;
@@ -260,7 +276,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
     setSpeechProgress(null);
     try {
       if (receipt && receipt.size > 2 * 1024 * 1024) throw new ApiError("INVALID_RECEIPT", "Выберите файл чека до 2 МБ.");
-      const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId);
+      const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId, permissions);
       setSessionId(res.session.session_id);
       const cancelled = res.reply.draft?.status === "CANCELLED" ? res.reply.draft : null;
       if (cancelled) updateDraft(cancelled);
@@ -362,7 +378,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
     setMessages((list) =>
       list.map((m) =>
         m.role === "assistant" && m.reply.draft?.id === payment.id
-          ? { ...m, reply: { ...m.reply, draft: { ...payment, checks: m.reply.draft.checks } } }
+          ? { ...m, reply: { ...m.reply, draft: { ...payment, checks: payment.checks ?? m.reply.draft.checks } } }
           : m,
       ),
     );
@@ -499,12 +515,19 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
           <div key={m.id} className="assistant-block">
             <div className="bubble bubble-assistant">{m.reply.reply}</div>
             {m.reply.mode === "llm-fallback" && <p className="hint">Модель недоступна. Ответ сформирован в демо-режиме.</p>}
-            {m.reply.steps.length > 0 && <StepTimeline steps={m.reply.steps} />}
+            {m.reply.steps.length > 0 && showSteps && <StepTimeline steps={m.reply.steps} />}
             {m.reply.draft && (
               <DraftCard clientId={clientId} draft={m.reply.draft} onUpdate={updateDraft} />
             )}
             {m.id === lastReply?.id && m.reply.contact_form && (
               <ContactForm name={m.reply.contact_form.name} onSave={saveContact} />
+            )}
+            {m.id === lastReply?.id && m.reply.contact_delete && (
+              <ContactDeleteCard
+                proposal={m.reply.contact_delete}
+                disabled={permissions?.contacts_delete === false}
+                onDelete={deleteContact}
+              />
             )}
             {m.id === lastReply?.id && m.reply.suggestions.includes("Сохранить контакт") && (
               <div className="chips">
@@ -594,6 +617,37 @@ function ProgressiveSubtitle({ text, full, progress, preparing, rate }: {
         ))}
       </span>
     </>
+  );
+}
+
+function ContactDeleteCard({ proposal, disabled, onDelete }: {
+  proposal: ContactDeleteProposal;
+  disabled: boolean;
+  onDelete: (proposal: ContactDeleteProposal) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <section className="card contact-delete" aria-label="Удаление контакта">
+      <strong>Удалить «{proposal.name}»?</strong>
+      <p className="hint">{proposal.notice}</p>
+      {disabled && <p className="check check-warn">Удаление контактов отключено в настройках ИИ.</p>}
+      {error && <p className="check check-error" role="alert">✕ {error}</p>}
+      <button type="button" className="btn btn-danger" disabled={busy || disabled}
+        onClick={async () => {
+          setBusy(true);
+          setError("");
+          try {
+            await onDelete(proposal);
+          } catch (err) {
+            setError(err instanceof ApiError ? err.message : "Не удалось удалить контакт.");
+          } finally {
+            setBusy(false);
+          }
+        }}>
+        {busy ? "Удаляю…" : proposal.confirm_label}
+      </button>
+    </section>
   );
 }
 

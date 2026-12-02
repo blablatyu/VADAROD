@@ -57,3 +57,8 @@ def counterparties(request):
         return ok({"saved": True})
     query = request.GET.get("query", "")
     return ok({"counterparties": services.search_counterparties(client_id, query)})
+
+
+@api(["DELETE"])
+def counterparty_detail(request, contact_id):
+    return ok(services.delete_demo_contact(query_int(request, "client_id"), contact_id))
