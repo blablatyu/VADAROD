@@ -1,5 +1,7 @@
 import type {
   Account,
+  AssistantPermissions,
+  AssistantStatus,
   BankTransaction,
   ChatResponse,
   Client,
@@ -41,9 +43,22 @@ export const api = {
     request<{ saved: boolean }>(`/v1/counterparties?client_id=${clientId}`, {
       method: "POST", body: JSON.stringify(fields),
     }),
-  saveChatContact: (clientId: number, sessionId: string, fields: ContactFields) =>
+  deleteContact: (clientId: number, contactId: string) =>
+    request<{ id: string; name: string; removed: boolean; deleted: boolean; scope: "private" | "directory" }>(
+      `/v1/counterparties/${encodeURIComponent(contactId)}?client_id=${clientId}`,
+      { method: "DELETE" },
+    ),
+  saveChatContact: (clientId: number, sessionId: string, fields: ContactFields, permissions?: AssistantPermissions) =>
     request<ChatResponse>("/v1/chat/contact", {
-      method: "POST", body: JSON.stringify({ client_id: clientId, session_id: sessionId, ...fields }),
+      method: "POST",
+      body: JSON.stringify({ client_id: clientId, session_id: sessionId, ...fields, permissions }),
+    }),
+  deleteChatContact: (clientId: number, sessionId: string, contactId: string, permissions?: AssistantPermissions) =>
+    request<ChatResponse>("/v1/chat/contact/delete", {
+      method: "POST",
+      body: JSON.stringify({
+        client_id: clientId, session_id: sessionId, contact_id: contactId, confirmed: true, permissions,
+      }),
     }),
   transactions: (clientId: number) =>
     request<{ transactions: BankTransaction[] }>(`/v1/transactions?client_id=${clientId}`),
@@ -78,11 +93,24 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ client_id: clientId }),
     }),
-  chat: (clientId: number, message: string, sessionId?: string) =>
+  updatePayment: (
+    clientId: number,
+    id: string,
+    changes: Partial<Pick<Payment, "account_iban" | "amount" | "currency" | "purpose" | "recipient_iban">>,
+  ) =>
+    request<Payment>(`/v1/payments/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ client_id: clientId, ...changes }),
+    }),
+  chat: (clientId: number, message: string, sessionId?: string, permissions?: AssistantPermissions) =>
     request<ChatResponse>("/v1/chat", {
       method: "POST",
-      body: JSON.stringify({ client_id: clientId, message, session_id: sessionId }),
+      body: JSON.stringify({ client_id: clientId, message, session_id: sessionId, permissions }),
     }),
+  assistantStatus: (clientId: number, sessionId?: string) =>
+    request<AssistantStatus>(
+      `/v1/chat/status?client_id=${clientId}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ""}`,
+    ),
   clearChat: (clientId: number, sessionId: string) =>
     request<{ cleared: boolean }>(`/v1/sessions/${encodeURIComponent(sessionId)}?client_id=${clientId}`, {
       method: "DELETE",

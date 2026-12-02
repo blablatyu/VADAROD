@@ -46,8 +46,28 @@ def validate(request):
     return ok({"valid": not any(c["level"] == "error" for c in checks), "checks": checks})
 
 
-@api(["GET"])
+@api(["GET", "PATCH"])
 def payment_detail(request, payment_id):
+    if request.method == "PATCH":
+        body = json_body(request)
+        client_id = require_int(body, "client_id")
+        changes = {}
+        for key in ("account_iban", "recipient_iban"):
+            if key in body:
+                changes[key] = require_str(body, key, 34).upper()
+        if "amount" in body:
+            raw = body["amount"]
+            if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+                raise ApiError("INVALID_ARGUMENT", "Поле «amount» должно быть числом.", 400)
+            changes["amount"] = str(raw)[:24]
+        if "currency" in body:
+            changes["currency"] = require_str(body, "currency", 3).upper()
+        if "purpose" in body:
+            purpose = body["purpose"]
+            if not isinstance(purpose, str):
+                raise ApiError("INVALID_ARGUMENT", "Поле «purpose» должно быть строкой.", 400)
+            changes["purpose"] = purpose[:200]
+        return ok(services.update_payment_draft(payment_id, client_id, **changes))
     return ok(services.get_payment(payment_id, _client_id_from_request(request)))
 
 

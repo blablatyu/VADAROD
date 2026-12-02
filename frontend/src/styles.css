@@ -372,6 +372,30 @@ button.settings-item:hover { background: var(--raised); }
 .kv dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .check, .hint { margin: 8px 0; font-size: .78rem; }
 .draft-actions .btn { flex: 1; }
+.draft-edit-button { width: 100%; margin-top: 2px; color: var(--muted); }
+.draft-edit-button:hover:not(:disabled) { color: var(--text); }
+.draft-form { display: grid; gap: 8px; margin: 10px 0; }
+.draft-form label { display: grid; gap: 4px; font-size: .78rem; color: var(--muted); }
+.draft-form input, .draft-form select {
+  width: 100%; min-width: 0; padding: 9px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: .82rem;
+}
+.draft-form .hint { margin: 0; }
+.btn-danger {
+  background: color-mix(in srgb, var(--error) 16%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--error) 42%, var(--border));
+  color: var(--error);
+}
+.chip-danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 32%, var(--border)); }
+.contact-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.contact-delete-confirm {
+  display: grid; gap: 7px; padding: 9px 10px; border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--error) 30%, var(--border));
+  background: color-mix(in srgb, var(--error) 7%, transparent);
+}
+.contact-delete-confirm .hint { margin: 0; }
+.contact-delete { display: grid; gap: 8px; }
+.contact-delete .hint { margin: 0; }
 .mono { font-family: ui-monospace, monospace; }
 .small { font-size: .78rem; }
 .skeleton { height: 42px; border-radius: 14px; margin-top: 9px; background: var(--surface); animation: shimmer 1s ease-in-out infinite alternate; }
@@ -538,6 +562,30 @@ button.settings-item:hover { background: var(--raised); }
 }
 .switch-row[aria-checked="true"] .switch-track { background: var(--accent); }
 .switch-row[aria-checked="true"] .switch-track::after { transform: translateX(17px); }
+.assistant-mode {
+  display: flex; align-items: center; gap: 9px; padding: 9px 10px;
+  border: 1px solid var(--border); border-radius: 13px; background: var(--bg);
+}
+.assistant-mode-text { display: grid; gap: 2px; min-width: 0; }
+.assistant-mode-text strong { font-size: .79rem; line-height: 1.3; overflow-wrap: anywhere; }
+.assistant-mode-text small { color: var(--muted); font-size: .68rem; line-height: 1.35; }
+.assistant-facts { display: flex; flex-wrap: wrap; gap: 5px; }
+.assistant-facts span {
+  padding: 4px 8px; border-radius: 999px; background: var(--raised);
+  color: var(--muted); font-size: .65rem; font-weight: 650;
+}
+.assistant-section-label { margin: 4px 0 0; }
+.capability-list { display: grid; gap: 6px; }
+.capability-row { background: var(--bg); align-items: flex-start; }
+.capability-row .switch-track { margin-top: 2px; }
+.capability-row .switch-text small { line-height: 1.4; }
+.assistant-locked {
+  display: flex; align-items: flex-start; gap: 9px; padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-radius: 13px; background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+}
+.assistant-locked .switch-text { flex: 1; }
+.assistant-locked .settings-badge { color: var(--accent); background: var(--accent-soft); }
 @media (min-width: 720px) {
   .app {
     border: 5px solid #111416; border-radius: 53px;

@@ -3,11 +3,12 @@ from common.http import ApiError, money
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q
+from django.utils import timezone
 from uuid import uuid4
 from decimal import Decimal
 import re
 
-from .models import Account, BankTransaction, Client, Counterparty
+from .models import Account, BankTransaction, Client, Counterparty, CounterpartyAccount
 
 
 def get_client(client_id):
@@ -106,10 +107,21 @@ def _demo_phone(counterparty_id):
 
 
 def create_demo_contact(client_id, name, unp, iban):
-    from .models import CounterpartyAccount
     if not 2 <= len(name) <= 120 or not re.fullmatch(r"[0-9]{9}", unp) or not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
         raise ApiError("INVALID_CONTACT", "Укажите имя, УНП из девяти цифр и белорусский IBAN из 28 символов.")
     client = get_client(client_id)
+    existing = CounterpartyAccount.objects.select_related("counterparty").filter(iban=iban).first()
+    if existing is not None:
+        contact = existing.counterparty
+        if contact.owner_id == client_id and contact.archived_at is not None:
+            with transaction.atomic():
+                contact.archived_at = None
+                contact.name = name
+                contact.unp = unp
+                contact.save(update_fields=["archived_at", "name", "unp"])
+                client.counterparties.add(contact)
+            return contact
+        raise ApiError("CONTACT_EXISTS", "Счёт уже есть в демо-справочнике. Найдите контакт по названию.", 409)
     try:
         with transaction.atomic():
             contact = Counterparty.objects.create(id=f"CT-{uuid4().hex[:16]}", owner=client, name=name, unp=unp)
@@ -130,7 +142,6 @@ def recipient_accounts(counterparty, client_id):
 
 
 def add_demo_contact_account(client_id, contact_id, iban):
-    from .models import CounterpartyAccount
     if not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
         raise ApiError("INVALID_CONTACT", "Введите белорусский демо-IBAN из 28 символов.")
     contact = get_client(client_id).counterparties.filter(pk=contact_id).first()
@@ -144,10 +155,69 @@ def add_demo_contact_account(client_id, contact_id, iban):
         raise ApiError("CONTACT_EXISTS", "Этот IBAN уже принадлежит другой записи.", 409) from exc
 
 
+def _active_payment_id(client_id, contact_id):
+    from payments.models import Payment, PaymentStatus
+
+    return (
+        Payment.objects.filter(
+            client_id=client_id,
+            counterparty_id=contact_id,
+            status__in=[PaymentStatus.AWAITING_CONFIRMATION, PaymentStatus.PROCESSING],
+        )
+        .values_list("id", flat=True)
+        .first()
+    )
+
+
+@transaction.atomic
+def delete_demo_contact(client_id, contact_id):
+    """Убирает контакт из справочника профиля, не затрагивая чужие данные и историю платежей."""
+    client = get_client(client_id)
+    contact = Counterparty.objects.select_for_update().filter(pk=contact_id).first()
+    linked = contact is not None and client.counterparties.filter(pk=contact_id).exists()
+    if contact is None or (contact.owner_id is not None and contact.owner_id != client_id):
+        raise ApiError("CONTACT_NOT_FOUND", "Контакт не найден в справочнике профиля.", 404)
+    if contact.owner_id is None and not linked:
+        raise ApiError("CONTACT_NOT_FOUND", "Контакт не найден в справочнике профиля.", 404)
+
+    active_payment = _active_payment_id(client_id, contact_id)
+    if active_payment:
+        raise ApiError(
+            "CONTACT_HAS_ACTIVE_PAYMENT",
+            f"Сначала подтвердите или отмените черновик {active_payment}. После этого контакт можно удалить.",
+            409,
+        )
+
+    if contact.owner_id is None:
+        # Общий демо-справочник: удаляем только связь с профилем, запись банка остаётся.
+        client.counterparties.remove(contact)
+        return {
+            "id": contact.pk,
+            "name": contact.name,
+            "removed": True,
+            "deleted": False,
+            "scope": "directory",
+        }
+
+    client.counterparties.remove(contact)
+    if contact.archived_at is None:
+        contact.archived_at = timezone.now()
+        contact.save(update_fields=["archived_at"])
+    return {
+        "id": contact.pk,
+        "name": contact.name,
+        "removed": True,
+        "deleted": True,
+        "scope": "private",
+    }
+
+
 def search_counterparties(client_id, query="", linked_only=False):
     client = get_client(client_id)
     linked_ids = set(client.counterparties.values_list("id", flat=True))
-    qs = Counterparty.objects.filter(Q(owner__isnull=True) | Q(owner_id=client_id)).prefetch_related("accounts")
+    qs = Counterparty.objects.filter(
+        Q(owner__isnull=True) | Q(owner_id=client_id), archived_at__isnull=True,
+    ).prefetch_related("accounts")
     if linked_only:
         qs = qs.filter(pk__in=linked_ids)
     if query:
@@ -170,6 +240,7 @@ def search_counterparties(client_id, query="", linked_only=False):
             "unp": c.unp,
             "accounts": [a.iban for a in recipient_accounts(c, client_id)],
             "linked": c.id in linked_ids,
+            "private": c.owner_id is not None,
             "demo_phone": _demo_phone(c.id) if c.id in linked_ids else "",
             "bank": "ОАО «СБЕР БАНК» Г.МИНСК",
             "bic": "BPSBBY2X",

@@ -92,8 +92,17 @@ export type ChatSession = {
   last_error_message: string;
 };
 
+export type ContactDeleteProposal = {
+  id: string;
+  name: string;
+  scope: "private" | "directory";
+  notice: string;
+  confirm_label: string;
+};
+
 export type ChatReply = {
   contact_form?: { name: string };
+  contact_delete?: ContactDeleteProposal;
   reply: string;
   steps: Step[];
   draft: Payment | null;
@@ -104,8 +113,41 @@ export type ChatReply = {
   llm_configured: boolean;
 };
 
-export type Contact = { id: string; name: string; unp: string; accounts: string[]; linked: boolean };
+export type Contact = {
+  id: string;
+  name: string;
+  unp: string;
+  accounts: string[];
+  linked: boolean;
+  private: boolean;
+};
 export type ContactFields = { name: string; unp: string; iban: string };
+
+export type AssistantPermissions = {
+  contacts_create: boolean;
+  contacts_delete: boolean;
+  draft_edit: boolean;
+};
+
+export type AssistantCapability = {
+  key: keyof AssistantPermissions;
+  title: string;
+  description: string;
+  enabled: boolean;
+};
+
+export type AssistantStatus = {
+  mode: "local-llm" | "demo-rules";
+  llm_configured: boolean;
+  provider: string;
+  model: string;
+  currency: string;
+  payment_limit: string;
+  confirmation_required: boolean;
+  permissions: AssistantPermissions;
+  capabilities: AssistantCapability[];
+  simulated: boolean;
+};
 
 export type ChatResponse = { session: ChatSession; reply: ChatReply };
 

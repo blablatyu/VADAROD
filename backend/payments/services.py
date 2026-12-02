@@ -49,7 +49,8 @@ def _check(code, level, message):
     return {"code": code, "level": level, "message": message}
 
 
-def validate_payment(client_id, account_iban, counterparty_id, amount_raw, currency, recipient_iban=None, purpose=""):
+def validate_payment(client_id, account_iban, counterparty_id, amount_raw, currency, recipient_iban=None, purpose="",
+                     exclude_payment_id=None):
     """Проверяет черновик на сервере. Ничего не сохраняет и не списывает.
 
     Возвращает (checks, context). Если есть level == 'error', платёж создавать нельзя.
@@ -82,7 +83,9 @@ def validate_payment(client_id, account_iban, counterparty_id, amount_raw, curre
         if account.note:
             checks.append(_check("ACCOUNT_NOTE", "warn", account.note))
 
-    counterparty = Counterparty.objects.prefetch_related("accounts").filter(id=counterparty_id).first()
+    counterparty = Counterparty.objects.prefetch_related("accounts").filter(
+        id=counterparty_id, archived_at__isnull=True,
+    ).first()
     recipient = None
     if counterparty is None:
         checks.append(_check("COUNTERPARTY_NOT_FOUND", "error", "Получатель не найден в справочнике. Реквизиты не подставлены."))
@@ -102,9 +105,12 @@ def validate_payment(client_id, account_iban, counterparty_id, amount_raw, curre
             recipient = {"name": counterparty.name, "unp": counterparty.unp, "iban": recipient_iban}
 
         since = timezone.now() - timedelta(days=7)
-        dup = Payment.objects.filter(
+        similar = Payment.objects.filter(
             client=client, counterparty=counterparty, amount=amount, status__in=ACTIVE_STATUSES, created_at__gte=since
-        ).exists() or BankTransaction.objects.filter(
+        )
+        if exclude_payment_id:
+            similar = similar.exclude(pk=exclude_payment_id)
+        dup = similar.exists() or BankTransaction.objects.filter(
             client=client, counterparty_name=counterparty.name, amount=amount
         ).exists()
         if dup:
@@ -176,6 +182,69 @@ def prepare_payment(client_id, account_iban, counterparty_id, amount_raw, curren
     return _payment_dict(payment, checks)
 
 
+EDITABLE_FIELDS = ("account_iban", "amount", "currency", "purpose", "recipient_iban")
+
+
+def update_payment_draft(payment_id, client_id, **changes):
+    """Меняет черновик до подтверждения. Повторно проверяет данные и не списывает деньги."""
+    unknown = set(changes) - set(EDITABLE_FIELDS)
+    if unknown:
+        raise ApiError("INVALID_ARGUMENT", f"Нельзя изменить поля: {', '.join(sorted(unknown))}.", 400)
+    changes = {key: value for key, value in changes.items() if value is not None}
+    if not changes:
+        raise ApiError("INVALID_ARGUMENT", "Укажите хотя бы одно изменение черновика.", 400)
+
+    with transaction.atomic():
+        payment = _get_payment(payment_id, client_id, lock=True)
+        if payment.status != PaymentStatus.AWAITING_CONFIRMATION:
+            raise ApiError(
+                "PAYMENT_NOT_EDITABLE",
+                f"Черновик в статусе «{PaymentStatus(payment.status).label}» больше нельзя изменить.",
+                409,
+            )
+
+        before = {
+            "account_iban": payment.account_iban,
+            "amount": money(payment.amount),
+            "currency": payment.currency,
+            "purpose": payment.purpose,
+            "recipient_iban": payment.recipient_iban,
+        }
+        account_iban = changes.get("account_iban", payment.account_iban)
+        amount_raw = changes.get("amount", money(payment.amount))
+        currency = (changes.get("currency", payment.currency) or settings.DEMO_CURRENCY).upper()
+        purpose = changes.get("purpose", payment.purpose)
+        recipient_iban = changes.get("recipient_iban", payment.recipient_iban) or None
+
+        checks, ctx = validate_payment(
+            client_id, account_iban, payment.counterparty_id, amount_raw, currency, recipient_iban,
+            purpose, exclude_payment_id=payment.id,
+        )
+        errors = [check for check in checks if check["level"] == "error"]
+        if errors:
+            first = errors[0]
+            raise ApiError(first["code"], f"Черновик не изменён. {first['message']}", 422)
+
+        payment.account_iban = account_iban
+        payment.amount = ctx["amount"]
+        payment.currency = currency
+        payment.purpose = purpose or ""
+        payment.recipient_iban = ctx["recipient"]["iban"]
+        payment.save(update_fields=["account_iban", "amount", "currency", "purpose", "recipient_iban", "updated_at"])
+        audit(
+            client_id, "PAYMENT_DRAFT_UPDATED", payment,
+            before=before,
+            after={
+                "account_iban": payment.account_iban,
+                "amount": money(payment.amount),
+                "currency": payment.currency,
+                "purpose": payment.purpose,
+                "recipient_iban": payment.recipient_iban,
+            },
+        )
+    return _payment_dict(payment, checks)
+
+
 def confirm_payment(payment_id, client_id, idempotency_key, confirmed):
     """Исполняет платёж только после явного подтверждения и с уникальным ключом идемпотентности."""
     if confirmed is not True:
@@ -183,6 +252,8 @@ def confirm_payment(payment_id, client_id, idempotency_key, confirmed):
     if not idempotency_key or len(idempotency_key) > 80:
         raise ApiError("IDEMPOTENCY_KEY_REQUIRED", "Нужен заголовок Idempotency-Key.", 400)
 
+    validation_failure = None
+    result = None
     with transaction.atomic():
         payment = _get_payment(payment_id, client_id, lock=True)
 
@@ -199,25 +270,46 @@ def confirm_payment(payment_id, client_id, idempotency_key, confirmed):
         if Payment.objects.filter(idempotency_key=idempotency_key).exists():
             raise ApiError("IDEMPOTENCY_KEY_REUSED", "Ключ идемпотентности уже использован.", 409)
 
-        payment.idempotency_key = idempotency_key
-        transition(payment, PaymentStatus.PROCESSING)
-        payment.save(update_fields=["status", "idempotency_key", "updated_at"])
-        audit(client_id, "CONFIRMED_PROCESSING", payment)
+        # Остаток и лимиты могли измениться после подготовки черновика.
+        checks, _ = validate_payment(
+            client_id, payment.account_iban, payment.counterparty_id, money(payment.amount),
+            payment.currency, payment.recipient_iban, payment.purpose, exclude_payment_id=payment.id,
+        )
+        errors = [check for check in checks if check["level"] == "error"]
+        if errors:
+            validation_failure = errors[0]
+        else:
+            payment.idempotency_key = idempotency_key
+            transition(payment, PaymentStatus.PROCESSING)
+            payment.save(update_fields=["status", "idempotency_key", "updated_at"])
+            audit(client_id, "CONFIRMED_PROCESSING", payment)
 
-        try:
-            result = gateway.execute_transfer(payment)
-            if not result.get("bank_reference") or result.get("status") != "Исполнен":
-                raise gateway.BankMalformed()
-            transition(payment, PaymentStatus.SUCCEEDED)
-            payment.bank_reference = result["bank_reference"]
-            audit(client_id, "BANK_SUCCEEDED", payment, bank_reference=payment.bank_reference)
-        except BankError as exc:
-            transition(payment, PaymentStatus.FAILED)
-            payment.error_code = exc.code
-            payment.error_message = exc.message
-            audit(client_id, "BANK_FAILED", payment, error_code=exc.code)
-        payment.save()
-        return _payment_dict(payment) | {"replayed": False}
+            try:
+                bank_result = gateway.execute_transfer(payment)
+                if not bank_result.get("bank_reference") or bank_result.get("status") != "Исполнен":
+                    raise gateway.BankMalformed()
+                transition(payment, PaymentStatus.SUCCEEDED)
+                payment.bank_reference = bank_result["bank_reference"]
+                audit(client_id, "BANK_SUCCEEDED", payment, bank_reference=payment.bank_reference)
+            except BankError as exc:
+                transition(payment, PaymentStatus.FAILED)
+                payment.error_code = exc.code
+                payment.error_message = exc.message
+                audit(client_id, "BANK_FAILED", payment, error_code=exc.code)
+            payment.save()
+            result = _payment_dict(payment) | {"replayed": False}
+
+    if validation_failure:
+        audit(
+            client_id, "CONFIRM_VALIDATION_FAILED", payment,
+            error_code=validation_failure["code"], message=validation_failure["message"],
+        )
+        raise ApiError(
+            validation_failure["code"],
+            f"Платёж не исполнен: {validation_failure['message']}",
+            422,
+        )
+    return result
 
 
 def cancel_payment(payment_id, client_id):

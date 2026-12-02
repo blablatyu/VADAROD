@@ -9,6 +9,7 @@ from payments import services
 from payments.models import Payment, PaymentStatus
 
 ALFA_ACCOUNT = "BY02BPSB30121962750139330010"
+SECOND_ACCOUNT = "BY03BPSB30121692710539330020"
 CLIENT_20 = 20
 CLIENT_22 = 22
 LOW_FUNDS_ACCOUNT = "BY02BPSB30121962750139330011"
@@ -140,3 +141,100 @@ class PaymentFlowTests(TestCase):
         self.assertIn("PAYMENT_PREPARED", events)
         self.assertIn("CONFIRMED_PROCESSING", events)
         self.assertIn("BANK_SUCCEEDED", events)
+
+    def test_draft_can_be_edited_without_debit_or_transaction(self):
+        first_before = self._balance(CLIENT_20, ALFA_ACCOUNT)
+        second_before = self._balance(CLIENT_20, SECOND_ACCOUNT)
+        payment = self._prepare()
+
+        updated = services.update_payment_draft(
+            payment["id"], CLIENT_20,
+            account_iban=SECOND_ACCOUNT, amount="300.50", purpose="аренда",
+        )
+
+        self.assertEqual(updated["status"], PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(updated["account_iban"], SECOND_ACCOUNT)
+        self.assertEqual(updated["amount"], "300.50")
+        self.assertEqual(updated["purpose"], "аренда")
+        self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), first_before)
+        self.assertEqual(self._balance(CLIENT_20, SECOND_ACCOUNT), second_before)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+        events = [e["event"] for e in services.payment_audit(payment["id"], CLIENT_20)]
+        self.assertIn("PAYMENT_DRAFT_UPDATED", events)
+
+    def test_invalid_draft_edit_keeps_previous_values(self):
+        payment = self._prepare(amount="9000", account=SECOND_ACCOUNT)
+
+        with self.assertRaises(ApiError) as ctx:
+            services.update_payment_draft(payment["id"], CLIENT_20, amount="10000.01")
+
+        self.assertEqual(ctx.exception.code, "LIMIT_EXCEEDED")
+        stored = Payment.objects.get(pk=payment["id"])
+        self.assertEqual(stored.amount, Decimal("9000"))
+        self.assertEqual(self._balance(CLIENT_20, SECOND_ACCOUNT), Decimal("19830.00"))
+
+    def test_draft_edit_after_confirmation_is_rejected(self):
+        payment = self._prepare()
+        services.confirm_payment(payment["id"], CLIENT_20, "key-edit", confirmed=True)
+
+        with self.assertRaises(ApiError) as ctx:
+            services.update_payment_draft(payment["id"], CLIENT_20, amount="100")
+
+        self.assertEqual(ctx.exception.code, "PAYMENT_NOT_EDITABLE")
+        self.assertEqual(ctx.exception.status, 409)
+
+    def test_draft_edit_rejects_unknown_fields(self):
+        payment = self._prepare()
+        with self.assertRaises(ApiError) as ctx:
+            services.update_payment_draft(payment["id"], CLIENT_20, counterparty_id="CP-002")
+        self.assertEqual(ctx.exception.code, "INVALID_ARGUMENT")
+
+    def test_confirmation_revalidates_balance_after_draft_was_created(self):
+        payment = self._prepare(amount="100", account=SECOND_ACCOUNT)
+        Account.objects.filter(client_id=CLIENT_20, iban=SECOND_ACCOUNT).update(balance=Decimal("50.00"))
+
+        with self.assertRaises(ApiError) as ctx:
+            services.confirm_payment(payment["id"], CLIENT_20, "key-low", confirmed=True)
+
+        self.assertEqual(ctx.exception.code, "INSUFFICIENT_FUNDS")
+        self.assertEqual(ctx.exception.status, 422)
+        stored = Payment.objects.get(pk=payment["id"])
+        self.assertEqual(stored.status, PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(BankTransaction.objects.count(), self.base_tx)
+        events = [e["event"] for e in services.payment_audit(payment["id"], CLIENT_20)]
+        self.assertIn("CONFIRM_VALIDATION_FAILED", events)
+
+
+class PaymentDraftApiTests(TestCase):
+    def setUp(self):
+        load_seed()
+        self.payment = services.prepare_payment(
+            CLIENT_20, ALFA_ACCOUNT, "CP-001", "450", "BYN", purpose="канцтовары",
+        )
+
+    def test_patch_updates_draft_and_returns_fresh_card_data(self):
+        before = Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance
+
+        response = self.client.patch(
+            f"/api/v1/payments/{self.payment['id']}",
+            {"client_id": CLIENT_20, "amount": "125.25", "purpose": "материалы"},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["amount"], "125.25")
+        self.assertEqual(body["purpose"], "материалы")
+        self.assertEqual(body["status"], PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance, before)
+        self.assertFalse(BankTransaction.objects.filter(payment_id=self.payment["id"]).exists())
+
+    def test_patch_after_confirmation_returns_conflict(self):
+        services.confirm_payment(self.payment["id"], CLIENT_20, "key-api", confirmed=True)
+        response = self.client.patch(
+            f"/api/v1/payments/{self.payment['id']}",
+            {"client_id": CLIENT_20, "amount": "10"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["error"]["code"], "PAYMENT_NOT_EDITABLE")

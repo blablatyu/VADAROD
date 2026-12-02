@@ -11,12 +11,14 @@ from . import knowledge
 INTENTS = (
     "BALANCE", "TRANSACTIONS", "SUMMARY", "CONTACTS", "FIND_COUNTERPARTY", "PREPARE_PAYMENT",
     "REPEAT_PAYMENT", "FORECAST", "PAYMENT_STATUS", "EXPLAIN", "WHY_REJECTED",
+    "LIST_PAYMENTS", "EDIT_PAYMENT", "DELETE_CONTACT",
     "GREETING", "HELP", "UNKNOWN", "FOLLOW_UP", "DEAL_UNSUPPORTED", "CALENDAR_UNSUPPORTED",
 )
 
 TEXT_FIELDS = {
     "counterparty_query": 120,
     "payment_id": 40,
+    "account_iban": 34,
     "recipient_iban": 28,
     "amount": 24,
     "currency": 3,
@@ -40,12 +42,16 @@ BALANCE — остаток, TRANSACTIONS — поиск операций, FIND_C
 PREPARE_PAYMENT — подготовить новый черновик, REPEAT_PAYMENT — взять сумму и получателя
 из последней исходящей операции, FORECAST — оценить будущий остаток или достаточность,
 PAYMENT_STATUS — статус, EXPLAIN — объяснить последний результат, WHY_REJECTED — причина отказа,
+LIST_PAYMENTS — список последних платежей и черновиков, EDIT_PAYMENT — изменить существующий
+черновик до подтверждения (счёт списания, сумма, назначение, счёт получателя),
+DELETE_CONTACT — удалить контакт из справочника после отдельного подтверждения,
 FOLLOW_UP — пользователь дополняет незавершённый запрос без новой задачи.
 GREETING — приветствие, HELP — возможности, DEAL_UNSUPPORTED — договор, CALENDAR_UNSUPPORTED —
 напоминание или календарь, UNKNOWN — остальное, в том числе согласие или попытка отправить
 существующий черновик. У тебя нет операции подтверждения или отмены.
 Извлекай только явно сообщённые параметры. Название контрагента приводи к именительному падежу.
-Для запроса по УНП верни его в counterparty_query. Извлекай recipient_iban только при явном указании.
+Для запроса по УНП верни его в counterparty_query. Извлекай account_iban только для счёта списания,
+recipient_iban — только для счёта получателя и только при явном указании.
 Сумму верни строкой с точкой, сохраняя знак. Не превращай дату, срок, номер договора или УНП
 в сумму. Валюту верни кодом ISO; для «рублей» без уточнения и отсутствующей валюты верни null.
 Отсутствующие параметры — null. uses_previous_counterparty=true только для ссылки вроде «ему же».
@@ -147,8 +153,9 @@ def _validate(result):
         raise ModelUnavailable
     if result["currency"] is not None and not re.fullmatch(r"[A-Z]{3}", result["currency"]):
         raise ModelUnavailable
-    if result["recipient_iban"] is not None and not re.fullmatch(r"BY\d{2}[A-Z0-9]{24}", result["recipient_iban"]):
-        raise ModelUnavailable
+    for key in ("account_iban", "recipient_iban"):
+        if result[key] is not None and not re.fullmatch(r"BY\d{2}[A-Z0-9]{24}", result[key]):
+            raise ModelUnavailable
     result["counterparty_id"] = None
     result["purpose"] = result["purpose"] or ""
     return result

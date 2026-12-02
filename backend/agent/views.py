@@ -36,6 +36,8 @@ def chat(request):
         session = _get_session(str(session_id), client_id)
     else:
         session = ChatSession.objects.create(client_id=client_id)
+    if "permissions" in data:
+        orchestrator.save_permissions(session, data["permissions"])
     reply = orchestrator.process_message(session, message)
     return ok({"session": _session_payload(session), "reply": reply})
 
@@ -46,6 +48,8 @@ def chat_contact(request):
     client_id = require_int(data, "client_id")
     session_id = require_str(data, "session_id", max_length=40)
     session = _get_session(session_id, client_id)
+    if "permissions" in data:
+        orchestrator.save_permissions(session, data["permissions"])
     fields = {
         "name": require_str(data, "name", max_length=120),
         "unp": require_str(data, "unp", max_length=9),
@@ -53,6 +57,42 @@ def chat_contact(request):
     }
     reply = orchestrator.save_contact(session, fields)
     return ok({"session": _session_payload(session), "reply": reply})
+
+
+@api(["POST"])
+def chat_contact_delete(request):
+    data = json_body(request)
+    client_id = require_int(data, "client_id")
+    session = _get_session(require_str(data, "session_id", max_length=40), client_id)
+    if "permissions" in data:
+        orchestrator.save_permissions(session, data["permissions"])
+    if not orchestrator.permissions(session)["contacts_delete"]:
+        raise ApiError(
+            "CAPABILITY_DISABLED",
+            "Удаление контактов отключено в настройках ИИ.",
+            403,
+        )
+    if data.get("confirmed") is not True:
+        raise ApiError(
+            "CONFIRMATION_REQUIRED",
+            "Удаление контакта требует отдельного подтверждения в интерфейсе.",
+            400,
+        )
+    reply = orchestrator.delete_contact(
+        session,
+        require_str(data, "contact_id", max_length=40),
+        confirmed=True,
+    )
+    return ok({"session": _session_payload(session), "reply": reply})
+
+
+@api(["GET"])
+def chat_status(request):
+    client_id = query_int(request, "client_id")
+    get_client(client_id)
+    session_id = request.GET.get("session_id")
+    session = _get_session(session_id, client_id) if session_id else None
+    return ok(orchestrator.assistant_status(session))
 
 
 @api(["POST"])

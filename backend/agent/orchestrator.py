@@ -75,6 +75,104 @@ OUT_OF_SCOPE_TEXT = "Я отвечаю на банковские вопросы.
 
 LEGAL_FORMS = {"ооо", "оао", "зао", "пао", "руп", "уп", "одо", "ип"}
 
+DEFAULT_PERMISSIONS = {
+    "contacts_create": True,
+    "contacts_delete": True,
+    "draft_edit": True,
+}
+PERMISSION_INFO = (
+    (
+        "contacts_create",
+        "Создание контактов",
+        "Ассистент предлагает карточку контакта и сохраняет её только после кнопки «Сохранить контакт».",
+    ),
+    (
+        "contacts_delete",
+        "Удаление контактов",
+        "Ассистент может предложить удалить контакт из справочника, но само удаление — только по кнопке в чате.",
+    ),
+    (
+        "draft_edit",
+        "Редактирование черновика",
+        "Можно изменить счёт списания, сумму, назначение или счёт получателя до подтверждения платежа.",
+    ),
+)
+PERMISSION_TITLES = {key: title for key, title, _ in PERMISSION_INFO}
+
+
+def permissions(session):
+    """Возможности ассистента, выбранные в настройках профиля. Хранятся в сессии и проверяются сервером."""
+    stored = (getattr(session, "memory", None) or {}).get("permissions")
+    if not isinstance(stored, dict):
+        stored = {}
+    return {
+        key: stored[key] if isinstance(stored.get(key), bool) else default
+        for key, default in DEFAULT_PERMISSIONS.items()
+    }
+
+
+def save_permissions(session, raw):
+    if raw is None:
+        return permissions(session)
+    if not isinstance(raw, dict):
+        raise ApiError("INVALID_ARGUMENT", "Поле «permissions» должно быть объектом.", 400)
+    unknown = sorted(set(raw) - set(DEFAULT_PERMISSIONS))
+    if unknown:
+        raise ApiError("INVALID_ARGUMENT", f"Неизвестные настройки ИИ: {', '.join(unknown)}.", 400)
+    for key, value in raw.items():
+        if not isinstance(value, bool):
+            raise ApiError("INVALID_ARGUMENT", f"Настройка «{key}» должна быть включена или выключена.", 400)
+    state = permissions(session) | raw
+    session.memory = {**(session.memory or {}), "permissions": state}
+    session.save(update_fields=["memory"])
+    return state
+
+
+def _permission_denied(key):
+    return _reply(
+        f"Возможность «{PERMISSION_TITLES[key]}» отключена в настройках ИИ. "
+        "Включите её в разделе «Настройка ИИ», чтобы я мог помочь с этим действием."
+    )
+
+
+def assistant_status(session=None):
+    state = permissions(session) if session is not None else dict(DEFAULT_PERMISSIONS)
+    configured = llm.configured()
+    return {
+        "mode": "local-llm" if configured else "demo-rules",
+        "llm_configured": configured,
+        "provider": settings.LLM_PROVIDER if configured else "none",
+        "model": settings.LLM_MODEL if configured else "",
+        "currency": settings.DEMO_CURRENCY,
+        "payment_limit": money(settings.PAYMENT_LIMIT),
+        "confirmation_required": True,
+        "permissions": state,
+        "capabilities": [
+            {"key": key, "title": title, "description": description, "enabled": state[key]}
+            for key, title, description in PERMISSION_INFO
+        ],
+        "simulated": True,
+    }
+
+
+def _account_match(accounts, intent):
+    full_iban = intent.get("account_iban")
+    hint = intent.get("account_hint")
+    if not full_iban and not hint:
+        return None, None
+    if full_iban:
+        matches = [account for account in accounts if account["iban"] == full_iban]
+        label = full_iban
+    else:
+        matches = [account for account in accounts if account["iban"].endswith(hint)]
+        label = f"…{hint}"
+    if len(matches) == 1:
+        return matches[0], None
+    available = ", ".join(account["iban"] for account in accounts) or "счетов нет"
+    if matches:
+        return None, f"По номеру {label} подходит несколько счетов. Уточните полный IBAN. Доступны: {available}."
+    return None, f"Счёт {label} не найден среди ваших счетов. Доступны: {available}."
+
 
 def _reply(text, steps=None, draft=None, clarification=False, error=None):
     return {
@@ -140,12 +238,16 @@ def _read_balances(session, steps):
     return accounts
 
 
-def handle_balance(session, steps):
+def handle_balance(session, steps, account_hint=None):
     accounts = _read_balances(session, steps)
     if accounts is None:
         return _reply(f"Не удалось получить счета: {steps[-1]['error']} Попробуйте ещё раз.", steps)
     if not accounts:
         return _reply("У клиента нет счетов в демо-данных.", steps)
+    if account_hint:
+        accounts = [account for account in accounts if account["iban"].endswith(account_hint)]
+        if not accounts:
+            return _reply(f"Счёт …{account_hint} не найден среди ваших счетов.", steps, clarification=True)
     lines, total = _balance_text(accounts)
     if all(acc["balance"] is None for acc in accounts):
         return _reply("Остатки по счетам недоступны. Попробуйте ещё раз чуть позже.", steps)
@@ -450,18 +552,36 @@ def handle_prepare(session, intent, steps, counterparty=None):
         return _reply(f"Не удалось получить счета: {s['error']}", steps, error=s["error"])
     accounts = s["result"]["accounts"]
 
-    candidates = [a for a in accounts if a["balance"] is not None]
-    if not candidates:
-        return _reply("Нет счёта с данными об остатке для списания.", steps, error="ACCOUNT_UNAVAILABLE")
-    best = None
-    for acc in sorted(candidates, key=lambda a: Decimal(a["balance"]), reverse=True):
-        b = run_tool("get_balance", {"client_id": session.client_id, "account_iban": acc["iban"]}, "Проверяю остаток счёта")
+    selected, account_error = _account_match(accounts, intent)
+    if account_error:
+        intent["_awaiting"] = "account"
+        return _reply(f"Черновик не создан. {account_error}", steps, clarification=True, error="INVALID_ACCOUNT")
+
+    if selected is not None:
+        b = run_tool("get_balance", {"client_id": session.client_id, "account_iban": selected["iban"]}, "Проверяю остаток счёта")
         steps.append(b)
-        if _ok(b):
-            best = acc
-            break
-    if best is None:
-        return _reply("Не удалось проверить остаток ни по одному счёту.", steps, error="BALANCE_UNAVAILABLE")
+        if not _ok(b):
+            return _reply(f"Не удалось проверить выбранный счёт: {b['error']}", steps, error=b["error_code"])
+        if selected["balance"] is None:
+            available = ", ".join(a["iban"] for a in accounts if a["balance"] is not None) or "нет счетов с данными"
+            return _reply(
+                f"По счёту {selected['iban']} нет данных об остатке. Выберите другой счёт: {available}.",
+                steps, clarification=True, error="ACCOUNT_UNAVAILABLE",
+            )
+        best = selected
+    else:
+        candidates = [a for a in accounts if a["balance"] is not None]
+        if not candidates:
+            return _reply("Нет счёта с данными об остатке для списания.", steps, error="ACCOUNT_UNAVAILABLE")
+        best = None
+        for acc in sorted(candidates, key=lambda a: Decimal(a["balance"]), reverse=True):
+            b = run_tool("get_balance", {"client_id": session.client_id, "account_iban": acc["iban"]}, "Проверяю остаток счёта")
+            steps.append(b)
+            if _ok(b):
+                best = acc
+                break
+        if best is None:
+            return _reply("Не удалось проверить остаток ни по одному счёту.", steps, error="BALANCE_UNAVAILABLE")
 
     base = {
         "client_id": session.client_id,
@@ -533,6 +653,208 @@ def handle_status(session, intent, steps):
     return _reply(text, steps, draft=pay if pay["status"] == "AWAITING_CONFIRMATION" else None)
 
 
+def handle_list_payments(session, intent, steps):
+    step = run_tool("get_payments", {"client_id": session.client_id, "limit": 10}, "Открываю последние платежи")
+    steps.append(step)
+    if not _ok(step):
+        return _reply(f"Не удалось получить платежи: {step['error']}", steps, error=step["error_code"])
+    rows = step["result"]["payments"]
+    if not rows:
+        return _reply("Платежей пока нет. Могу подготовить первый черновик.", steps)
+    lines = [
+        f"• {row['id']} · {row['status_label']} · {row['amount']} {row['currency']} · "
+        f"{row['recipient_name']} · {row['created_at'][:10]}"
+        for row in rows
+    ]
+    draft = next((row for row in rows if row["status"] == "AWAITING_CONFIRMATION"), None)
+    text = "Последние платежи (данные имитации банка):\n\n" + "\n".join(lines)
+    if draft:
+        text += f"\n\nЧерновик {draft['id']} ещё не отправлен. Его можно изменить или подтвердить в карточке."
+    return _reply(text, steps, draft=draft)
+
+
+def _current_draft(session, intent, steps):
+    payment_id = intent.get("payment_id") or session.last_payment_id
+    if payment_id:
+        step = run_tool("get_payment_status", {"client_id": session.client_id, "payment_id": payment_id}, "Проверяю черновик")
+        steps.append(step)
+        if not _ok(step):
+            return None, f"Не удалось получить платёж: {step['error']}"
+        payment = step["result"]["payment"]
+        if payment["status"] == "AWAITING_CONFIRMATION":
+            return payment, None
+        return None, (
+            f"Платёж {payment['id']} в статусе «{payment['status_label']}» изменить нельзя. "
+            "Редактирование доступно только до подтверждения."
+        )
+    step = run_tool("get_payments", {"client_id": session.client_id, "limit": 50}, "Ищу черновик, ожидающий подтверждения")
+    steps.append(step)
+    if not _ok(step):
+        return None, f"Не удалось получить платежи: {step['error']}"
+    for payment in step["result"]["payments"]:
+        if payment["status"] == "AWAITING_CONFIRMATION":
+            return payment, None
+    return None, "Нет черновика, ожидающего подтверждения. Сначала подготовьте платёж."
+
+
+def _draft_changes(session, intent, steps):
+    changes = {}
+    if intent.get("account_iban"):
+        changes["account_iban"] = intent["account_iban"]
+    elif intent.get("account_hint"):
+        step = run_tool("get_accounts", {"client_id": session.client_id}, "Сверяю выбранный счёт списания")
+        steps.append(step)
+        if not _ok(step):
+            return None, f"Не удалось получить счета: {step['error']}"
+        selected, error = _account_match(step["result"]["accounts"], intent)
+        if error:
+            return None, error
+        changes["account_iban"] = selected["iban"]
+    if intent.get("amount") is not None:
+        changes["amount"] = intent["amount"]
+    if intent.get("currency"):
+        changes["currency"] = intent["currency"]
+    if intent.get("purpose"):
+        changes["purpose"] = intent["purpose"]
+    if intent.get("recipient_iban"):
+        changes["recipient_iban"] = intent["recipient_iban"]
+    return changes, None
+
+
+def handle_edit_payment(session, intent, steps):
+    if not permissions(session)["draft_edit"]:
+        return _permission_denied("draft_edit")
+    current, error = _current_draft(session, intent, steps)
+    if error:
+        return _reply(error, steps, clarification=True)
+    changes, error = _draft_changes(session, intent, steps)
+    if error:
+        return _reply(f"Черновик не изменён. {error}", steps, draft=current, clarification=True)
+    if not changes:
+        return _reply(
+            f"Черновик {current['id']} ждёт подтверждения. Что изменить: счёт списания, сумму, "
+            "назначение или счёт получателя? Например: «измени счёт списания на 0010».",
+            steps, draft=current, clarification=True,
+        )
+
+    step = run_tool(
+        "update_payment_draft",
+        {"client_id": session.client_id, "payment_id": current["id"], **changes},
+        "Проверяю и сохраняю изменения черновика",
+    )
+    steps.append(step)
+    if not _ok(step):
+        return _reply(f"Черновик не изменён: {step['error']}", steps, draft=current, error=step["error_code"])
+
+    draft = step["result"]["draft"]
+    session.last_payment_id = draft["id"]
+    session.save(update_fields=["last_payment_id"])
+    text = (
+        f"Черновик {draft['id']} обновлён, но не отправлен в банк.\n"
+        f"Получатель: {draft['recipient_name']}, УНП {draft['recipient_unp']}.\n"
+        f"Сумма: {draft['amount']} {draft['currency']}. Счёт списания: {draft['account_iban']}.\n"
+        f"Счёт получателя: {draft['recipient_iban']}.\n"
+        f"Назначение: {draft['purpose'] or 'не указано'}."
+    )
+    warnings = [check["message"] for check in draft.get("checks", []) if check["level"] == "warn"]
+    if warnings:
+        text += "\n\n! " + "\n! ".join(warnings)
+    text += "\n\nДеньги не списаны. Проверьте карточку и подтвердите платёж."
+    return _reply(text, steps, draft=draft)
+
+
+def _active_payment_for_contact(session, contact_id, steps):
+    step = run_tool("get_payments", {"client_id": session.client_id, "limit": 200}, "Проверяю активные черновики контакта")
+    steps.append(step)
+    if not _ok(step):
+        return None, f"Не удалось проверить активные платежи: {step['error']}"
+    for payment in step["result"]["payments"]:
+        if payment["counterparty_id"] == contact_id and payment["status"] in {"AWAITING_CONFIRMATION", "PROCESSING"}:
+            return payment, None
+    return None, None
+
+
+def handle_delete_contact(session, intent, steps):
+    if not permissions(session)["contacts_delete"]:
+        return _permission_denied("contacts_delete")
+    cps, error, queried = _find_cp(session, intent, steps, linked_only=True)
+    if error:
+        return _reply(error, steps, error=error)
+    if not queried:
+        return _reply("Какой контакт удалить? Назовите имя из справочника или номер CP.", steps, clarification=True)
+    if not cps:
+        return _reply("Контакт не найден в вашем справочнике. Уточните имя или номер CP.", steps, clarification=True)
+    if len(cps) > 1:
+        names = "\n".join(f"• {cp['id']} {cp['name']}" for cp in cps)
+        return _reply(f"Уточните контакт для удаления:\n{names}", steps, clarification=True)
+
+    contact = cps[0]
+    active, error = _active_payment_for_contact(session, contact["id"], steps)
+    if error:
+        return _reply(error, steps, error="PAYMENTS_UNAVAILABLE")
+    if active:
+        draft = active if active["status"] == "AWAITING_CONFIRMATION" else None
+        return _reply(
+            f"Сначала подтвердите или отмените черновик {active['id']} для «{contact['name']}». "
+            "После этого контакт можно будет удалить.",
+            steps, draft=draft, error="CONTACT_HAS_ACTIVE_PAYMENT",
+        )
+
+    notice = (
+        "Контакт будет удалён из вашего справочника, история платежей сохранится."
+        if contact.get("private")
+        else "Контакт будет убран из вашего справочника, общая запись демо-банка останется."
+    )
+    result = _reply(
+        f"Удалить контакт «{contact['name']}»?\n{notice}\n\n"
+        "Удаление выполняется только отдельной кнопкой подтверждения.",
+        steps,
+    )
+    result["contact_delete"] = {
+        "id": contact["id"],
+        "name": contact["name"],
+        "scope": "private" if contact.get("private") else "directory",
+        "notice": notice,
+        "confirm_label": "Удалить контакт",
+    }
+    result["suggestions"] = ["Покажи контакты"]
+    return result
+
+
+def delete_contact(session, contact_id, confirmed=False):
+    """Удаляет контакт только после отдельного действия пользователя в интерфейсе."""
+    if not permissions(session)["contacts_delete"]:
+        return _permission_denied("contacts_delete")
+    step = run_tool(
+        "delete_contact",
+        {"client_id": session.client_id, "contact_id": contact_id, "confirmed": confirmed},
+        "Удаляю контакт из справочника",
+    )
+    if not _ok(step):
+        result = _reply(step["error"] or "Контакт не удалён.", [step], error=step["error_code"])
+        _record_steps(session, result)
+        raise ApiError(step["error_code"] or "CONTACT_NOT_DELETED", step["error"], step["http_status"] or 400)
+
+    removed = step["result"]["deleted_contact"]
+    result = _reply(
+        f"Контакт «{removed['name']}» "
+        + ("удалён из вашего справочника. История платежей сохранена." if removed["deleted"]
+           else "убран из вашего справочника. Общая запись демо-банка осталась без изменений."),
+        [step],
+    )
+    result["suggestions"] = ["Покажи контакты"]
+    if session.last_counterparty_id == contact_id:
+        session.last_counterparty_id = ""
+    if (session.pending or {}).get("counterparty_id") == contact_id:
+        session.pending = {}
+    memory = dict(session.memory or {})
+    memory.pop("new_contact", None)
+    session.memory = memory
+    session.save(update_fields=["last_counterparty_id", "pending", "memory"])
+    _record_steps(session, result)
+    return result
+
+
 def handle_why(session, intent, steps):
     if intent["payment_id"]:
         return handle_status(session, intent, steps)
@@ -586,7 +908,7 @@ def _dispatch(session, intent):
     if kind == "CALENDAR_UNSUPPORTED":
         return _reply("Бизнес-календарь пока в плане и в демо не реализован.")
     if kind == "BALANCE":
-        return handle_balance(session, steps)
+        return handle_balance(session, steps, intent.get("account_hint"))
     if kind == "TRANSACTIONS":
         return handle_transactions(session, intent, steps)
     if kind == "SUMMARY":
@@ -601,6 +923,12 @@ def _dispatch(session, intent):
         return handle_prepare(session, intent, steps)
     if kind == "PAYMENT_STATUS":
         return handle_status(session, intent, steps)
+    if kind == "LIST_PAYMENTS":
+        return handle_list_payments(session, intent, steps)
+    if kind == "EDIT_PAYMENT":
+        return handle_edit_payment(session, intent, steps)
+    if kind == "DELETE_CONTACT":
+        return handle_delete_contact(session, intent, steps)
     if kind == "WHY_REJECTED":
         return handle_why(session, intent, steps)
     if kind == "EXPLAIN":
@@ -608,7 +936,9 @@ def _dispatch(session, intent):
     return _reply("Не понял запрос.", clarification=True)
 
 
-_CONTEXT_INTENTS = {"PREPARE_PAYMENT", "REPEAT_PAYMENT", "FIND_COUNTERPARTY", "TRANSACTIONS", "FORECAST"}
+_CONTEXT_INTENTS = {
+    "PREPARE_PAYMENT", "REPEAT_PAYMENT", "EDIT_PAYMENT", "FIND_COUNTERPARTY", "TRANSACTIONS", "FORECAST",
+}
 _PERIOD_INTENTS = {"TRANSACTIONS", "FORECAST", "SUMMARY"}
 
 
@@ -655,7 +985,10 @@ def _save_context(session, intent, result, keep_pending=False):
     kind = intent["intent"]
     if not keep_pending:
         session.pending = intent if kind in _CONTEXT_INTENTS and result["clarification"] else {}
-    if kind in _CONTEXT_INTENTS or kind in {"BALANCE", "PAYMENT_STATUS", "SUMMARY", "CONTACTS"}:
+    if kind in _CONTEXT_INTENTS or kind in {
+        "BALANCE", "PAYMENT_STATUS", "SUMMARY", "CONTACTS",
+        "EDIT_PAYMENT", "LIST_PAYMENTS", "DELETE_CONTACT",
+    }:
         session.memory.pop("explanation_payment_id", None)
         payment = result["draft"]
         if kind == "PAYMENT_STATUS" and result["steps"] and _ok(result["steps"][-1]):
@@ -707,12 +1040,14 @@ def _transfer_guide():
 
 _BANKING_TERMS = re.compile(
     r"\b(?:банк|платеж|перевод|перевед|перевест|перечисл|оплат|контрагент|получател|контакт|"
-    r"реквизит|баланс|остат|счет|деньг|денег|рубл|транзакц|расход|поступлен|доход|списан|выписк|byn|ип|ооо|унп|iban)\w*\b"
+    r"черновик|реквизит|баланс|остат|счет|деньг|денег|рубл|транзакц|расход|поступлен|доход|списан|выписк|byn|ип|ооо|унп|iban)\w*\b"
 )
 
 
 @transaction.atomic
 def save_contact(session, fields):
+    if not permissions(session)["contacts_create"]:
+        return _permission_denied("contacts_create")
     contact = create_demo_contact(session.client_id, **fields)
     session.memory.pop("new_contact", None)
     session.last_counterparty_id = contact.pk
@@ -743,6 +1078,8 @@ def _contact_message(session, text, normalized):
     command = re.match(r"^(?:добавь(?:те)?|добавить|создай(?:те)?|создать)\s+контакт\b\s*(.*)", text, re.I | re.S)
     if not command:
         return None
+    if not permissions(session)["contacts_create"]:
+        return _permission_denied("contacts_create")
     details = command[1].strip()
     unp = re.search(r"\bУНП\s*[:=]?\s*(\d{9})\b", details, re.I)
     iban = parser.IBAN_RE.search(details)
@@ -839,7 +1176,9 @@ def _process_message(session: ChatSession, text: str):
     )
     if not (explicit_bank_request or small_talk or pending_detail):
         return _reply(OUT_OF_SCOPE_TEXT)
-    known_local_workflow = rules["intent"] in {"REPEAT_PAYMENT", "EXPLAIN", "WHY_REJECTED"} or (
+    known_local_workflow = rules["intent"] in {
+        "REPEAT_PAYMENT", "EXPLAIN", "WHY_REJECTED", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS",
+    } or bool(rules.get("account_hint")) or (
         settings.LLM_PROVIDER == "llama.cpp"
         and (rules["intent"] != "UNKNOWN" or summary_requested or period_follow_up)
     )
@@ -858,7 +1197,9 @@ def _process_message(session: ChatSession, text: str):
         days = rules["days"]
         if days:
             intent = {**previous_period, "days": days}
-    if rules["intent"] in {"CONTACTS", "HELP"} or parser.PHONE_RE.search(text) or (
+    if rules["intent"] in {
+        "CONTACTS", "HELP", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS",
+    } or parser.PHONE_RE.search(text) or (
         rules["intent"] == "PREPARE_PAYMENT" and intent["intent"] != "PREPARE_PAYMENT"
         and (rules["counterparty_query"] or rules["counterparty_id"])
     ):
