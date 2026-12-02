@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
-import { startVoiceInput, getRecognitionCtor, localRussianVoices, pickRussianVoice } from "../voice";
+import { startVoiceInput, getRecognitionCtor, isMaleRussianVoice, localRussianVoices, pickRussianVoice } from "../voice";
 import type { ChatReply, ContactFields, Payment, Step } from "../types";
 import { DraftCard } from "./DraftCard";
 import { ContactForm } from "./Contacts";
@@ -178,9 +178,10 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
       stopSpeech();
       if (resumeAfter) scheduleResume();
     };
-    if (!voiceUri && !serverDown.current) {
+    const serverSpeaker = voiceUri.startsWith("server:") ? voiceUri.slice("server:".length) : undefined;
+    if (serverSpeaker || (!voiceUri && !serverDown.current)) {
       try {
-        const wav = await api.speech(text.slice(0, 4000), current.request.signal);
+        const wav = await api.speech(text.slice(0, 4000), current.request.signal, serverSpeaker);
         if (playback.current !== current) return;
         current.url = URL.createObjectURL(wav);
         current.audio = new Audio(current.url);
@@ -209,7 +210,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
     }
     const engine = window.speechSynthesis;
     const available = localRussianVoices();
-    const voice = pickRussianVoice(available, voiceUri);
+    const voice = pickRussianVoice(available, voiceUri, isMaleRussianVoice(serverSpeaker ?? "") ? "male" : "female");
     if (!voice) {
       setVoiceError("Локальный русский голос недоступен. Ответ показан субтитрами.");
       if (playback.current === current) stopSpeech();

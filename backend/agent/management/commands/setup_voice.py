@@ -1,4 +1,4 @@
-"""Скачивает локальную модель Silero v5 для мужского русского голоса."""
+"""Скачивает локальную модель Silero v5 для женского «Анны» и мужского «Артёма»."""
 
 import importlib.util
 import shutil
@@ -13,7 +13,7 @@ CHUNK = 1024 * 1024
 
 
 class Command(BaseCommand):
-    help = "Загружает модель Silero v5_6_ru для локального мужского нейроголоса."
+    help = "Загружает модель Silero v5_6_ru для локальных голосов «Анна» и «Артём»."
 
     def add_arguments(self, parser):
         parser.add_argument("--force", action="store_true", help="Скачать модель заново.")

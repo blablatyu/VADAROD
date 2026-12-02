@@ -19,15 +19,16 @@ describe("voice input helpers", () => {
     expect(cleanVoiceText("сколько денег на счетах, пожалуйста")).toBe("сколько денег на счетах");
   });
 
-  it("prefers a male Russian voice", () => {
+  it("prefers a female Russian voice", () => {
     const voices = [voice("Microsoft Irina"), voice("Microsoft Dmitry"), voice("Google русский")];
     expect(isMaleRussianVoice("Microsoft Dmitry")).toBe(true);
     expect(isMaleRussianVoice("Microsoft Irina")).toBe(false);
     expect(sortRussianVoices(voices).map(item => item.name)).toEqual([
-      "Microsoft Dmitry", "Google русский", "Microsoft Irina",
+      "Microsoft Irina", "Google русский", "Microsoft Dmitry",
     ]);
-    expect(pickRussianVoice(voices, "")?.name).toBe("Microsoft Dmitry");
-    expect(pickRussianVoice(voices, "Microsoft Irina")?.name).toBe("Microsoft Irina");
+    expect(pickRussianVoice(voices, "")?.name).toBe("Microsoft Irina");
+    expect(pickRussianVoice(voices, "", "male")?.name).toBe("Microsoft Dmitry");
+    expect(pickRussianVoice(voices, "Microsoft Dmitry")?.name).toBe("Microsoft Dmitry");
   });
 
   it("explains recognition errors in plain Russian", () => {
