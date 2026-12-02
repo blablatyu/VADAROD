@@ -22,10 +22,30 @@ def list_clients():
     return [{"id": c.id, "name": c.name} for c in Client.objects.all()]
 
 
-def account_dict(acc):
+def primary_account_iban(client):
+    configured = (client.primary_account_iban or "").strip()
+    if configured and client.accounts.filter(iban=configured).exists():
+        return configured
+    return client.accounts.order_by("iban").values_list("iban", flat=True).first() or ""
+
+
+def account_display_name(account, primary_iban):
+    custom = (account.name or "").strip()
+    if custom:
+        return custom
+    if account.iban == primary_iban:
+        return "Основной счёт"
+    return f"Счёт • {account.iban[-4:]}"
+
+
+def account_dict(acc, primary_iban=None):
+    primary = primary_account_iban(acc.client) if primary_iban is None else primary_iban
     return {
         "iban": acc.iban,
         "client_id": acc.client_id,
+        "name": acc.name,
+        "display_name": account_display_name(acc, primary),
+        "is_primary": acc.iban == primary,
         "balance": money(acc.balance),
         "currency": settings.DEMO_CURRENCY,
         "note": acc.note,
@@ -35,7 +55,8 @@ def account_dict(acc):
 
 def list_accounts(client_id):
     client = get_client(client_id)
-    return [account_dict(a) for a in client.accounts.all()]
+    primary = primary_account_iban(client)
+    return [account_dict(a, primary) for a in client.accounts.all()]
 
 
 def get_balance(client_id, iban):
@@ -43,13 +64,48 @@ def get_balance(client_id, iban):
         acc = Account.objects.get(client_id=client_id, iban=iban)
     except Account.DoesNotExist:
         raise ApiError("ACCOUNT_NOT_FOUND", "Счёт не найден.", 404)
+    primary = primary_account_iban(acc.client)
     return {
         "accountNumber": acc.iban,
         "clientId": acc.client_id,
         "balance": money(acc.balance),
+        "currency": settings.DEMO_CURRENCY,
+        "name": acc.name,
+        "display_name": account_display_name(acc, primary),
+        "is_primary": acc.iban == primary,
         "note": acc.note,
         "simulated": True,
     }
+
+
+@transaction.atomic
+def update_account_settings(client_id, iban, name=None, is_primary=None):
+    """Меняет название счёта и основной счёт профиля. Баланс и реквизиты не затрагиваются."""
+    try:
+        client = Client.objects.select_for_update().get(pk=client_id)
+    except (Client.DoesNotExist, ValueError, TypeError):
+        raise ApiError("CLIENT_NOT_FOUND", "Клиент не найден.", 404)
+    account = Account.objects.select_for_update().filter(client=client, iban=iban).first()
+    if account is None:
+        raise ApiError("ACCOUNT_NOT_FOUND", "Счёт не найден.", 404)
+    if name is not None:
+        if not isinstance(name, str) or len(name) > 80 or re.search(r"[\x00-\x1f\x7f]", name):
+            raise ApiError(
+                "INVALID_ACCOUNT_NAME",
+                "Название счёта должно быть текстом до 80 символов без переносов строк.",
+                400,
+            )
+        account.name = name.strip()
+        account.save(update_fields=["name"])
+    if is_primary is not None:
+        if not isinstance(is_primary, bool):
+            raise ApiError("INVALID_ARGUMENT", "Признак основного счёта должен быть включён или выключен.", 400)
+        if is_primary:
+            client.primary_account_iban = account.iban
+        elif client.primary_account_iban == account.iban:
+            client.primary_account_iban = ""
+        client.save(update_fields=["primary_account_iban"])
+    return account_dict(account, primary_account_iban(client))
 
 
 def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=None, direction=None,

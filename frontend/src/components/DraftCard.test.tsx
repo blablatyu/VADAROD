@@ -1,11 +1,18 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api";
-import type { Payment } from "../types";
+import type { Account, Payment } from "../types";
 import { DraftCard } from "./DraftCard";
 import { sumBalances } from "./Home";
 
 const secondAccount = "BY03BPSB30121692710539330020";
+
+function makeAccount(iban: string, balance: string | null, extras: Partial<Account> = {}): Account {
+  return {
+    iban, client_id: 20, name: "", display_name: `Счёт • ${iban.slice(-4)}`,
+    is_primary: false, balance, currency: "BYN", note: "", simulated: true, ...extras,
+  };
+}
 
 const draft: Payment = {
   id: "pay_0123456789abcdef",
@@ -58,8 +65,8 @@ describe("DraftCard", () => {
   it("saves draft changes through PATCH without executing the payment", async () => {
     vi.spyOn(api, "accounts").mockResolvedValue({
       accounts: [
-        { iban: draft.account_iban, client_id: 20, balance: "5000.00", currency: "BYN", note: "", simulated: true },
-        { iban: secondAccount, client_id: 20, balance: "19830.00", currency: "BYN", note: "", simulated: true },
+        makeAccount(draft.account_iban, "5000.00", { display_name: "Основной счёт", is_primary: true }),
+        makeAccount(secondAccount, "19830.00", { name: "Резервный", display_name: "Резервный" }),
       ],
     });
     const updated = { ...draft, account_iban: secondAccount, amount: "125.25", purpose: "материалы" };
@@ -90,7 +97,7 @@ describe("DraftCard", () => {
   it("shows a server validation error and keeps the draft editable", async () => {
     vi.spyOn(api, "accounts").mockResolvedValue({
       accounts: [
-        { iban: draft.account_iban, client_id: 20, balance: "5000.00", currency: "BYN", note: "", simulated: true },
+        makeAccount(draft.account_iban, "5000.00", { display_name: "Основной счёт", is_primary: true }),
       ],
     });
     vi.spyOn(api, "updatePayment").mockRejectedValue(
@@ -115,9 +122,9 @@ describe("DraftCard", () => {
 describe("sumBalances", () => {
   it("adds decimal balances exactly", () => {
     const accounts = [
-      { iban: "A", client_id: 1, balance: "0.10", currency: "BYN", note: "", simulated: true },
-      { iban: "B", client_id: 1, balance: "0.20", currency: "BYN", note: "", simulated: true },
-      { iban: "C", client_id: 1, balance: null, currency: "BYN", note: "", simulated: true },
+      makeAccount("A", "0.10", { client_id: 1 }),
+      makeAccount("B", "0.20", { client_id: 1 }),
+      makeAccount("C", null, { client_id: 1 }),
     ];
     expect(sumBalances(accounts)).toBe("0.30");
   });

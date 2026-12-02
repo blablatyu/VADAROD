@@ -142,7 +142,7 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
                 )}
                 {accounts.map(account => (
                   <option key={account.iban} value={account.iban}>
-                    {account.iban} · {account.balance ? `${formatMoney(account.balance)} ${account.currency}` : "баланс не задан"}
+                    {account.display_name} · …{account.iban.slice(-4)} · {account.balance ? `${formatMoney(account.balance)} ${account.currency}` : "баланс не задан"}
                   </option>
                 ))}
               </select>

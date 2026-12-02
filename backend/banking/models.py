@@ -4,6 +4,8 @@ from django.db import models
 class Client(models.Model):
     id = models.PositiveIntegerField(primary_key=True)
     name = models.CharField(max_length=200)
+    # Основной счёт профиля: его ассистент предлагает для черновика, если счёт не назван явно.
+    primary_account_iban = models.CharField(max_length=34, blank=True, default="")
     counterparties = models.ManyToManyField("Counterparty", blank=True, related_name="clients")
 
     class Meta:
@@ -15,6 +17,7 @@ class Account(models.Model):
     client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="accounts")
     balance = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     note = models.CharField(max_length=300, blank=True, default="")
+    name = models.CharField(max_length=80, blank=True, default="")
 
     class Meta:
         ordering = ["iban"]

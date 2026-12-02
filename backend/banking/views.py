@@ -13,6 +13,24 @@ def accounts(request):
     return ok({"accounts": services.list_accounts(query_int(request, "client_id"))})
 
 
+@api(["PATCH"])
+def account_detail(request, iban):
+    data = json_body(request)
+    client_id = query_int(request, "client_id")
+    unknown = sorted(set(data) - {"name", "is_primary"})
+    if unknown:
+        raise ApiError("INVALID_ARGUMENT", f"Неизвестные поля счёта: {', '.join(unknown)}.", 400)
+    if "name" not in data and "is_primary" not in data:
+        raise ApiError("INVALID_ARGUMENT", "Укажите название или признак основного счёта.", 400)
+    if "name" in data and not isinstance(data["name"], str):
+        raise ApiError("INVALID_ACCOUNT_NAME", "Название счёта должно быть текстом.", 400)
+    if "is_primary" in data and not isinstance(data["is_primary"], bool):
+        raise ApiError("INVALID_ARGUMENT", "Признак основного счёта должен быть включён или выключен.", 400)
+    return ok(services.update_account_settings(
+        client_id, iban, name=data.get("name"), is_primary=data.get("is_primary"),
+    ))
+
+
 @api(["GET", "PATCH"])
 def balance(request, iban):
     client_id = query_int(request, "client_id")

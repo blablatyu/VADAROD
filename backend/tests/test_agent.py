@@ -349,8 +349,8 @@ class AgentFlowTests(TestCase):
     def test_year_summary_and_month_follow_up(self):
         year = self._say("Покажи сводку за год")["reply"]
         self.assertIn("Крупнейшее списание", year)
-        self.assertIn("43 операций", year)
-        self.assertNotIn("43 операций", self._say("А за месяц?")["reply"])
+        self.assertIn("43 операции", year)
+        self.assertNotIn("43 операции", self._say("А за месяц?")["reply"])
 
     def test_manual_balance_is_reflected_in_chat_and_respects_account_owner(self):
         path = f"/api/v1/accounts/{ALFA_ACCOUNT}/balance"

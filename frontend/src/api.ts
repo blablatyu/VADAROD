@@ -65,6 +65,10 @@ export const api = {
   clients: () => request<{ clients: Client[] }>("/v1/clients"),
   accounts: (clientId: number) =>
     request<{ accounts: Account[] }>(`/v1/accounts?client_id=${clientId}`),
+  updateAccount: (clientId: number, iban: string, changes: { name?: string; is_primary?: boolean }) =>
+    request<Account>(`/v1/accounts/${encodeURIComponent(iban)}?client_id=${clientId}`, {
+      method: "PATCH", body: JSON.stringify(changes),
+    }),
   setDemoBalance: (clientId: number, iban: string, balance: string) =>
     request<Account>(`/v1/accounts/${encodeURIComponent(iban)}/balance?client_id=${clientId}`, {
       method: "PATCH", body: JSON.stringify({ balance }),

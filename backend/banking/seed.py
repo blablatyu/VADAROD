@@ -76,6 +76,7 @@ def load_seed(path=None):
 
         for item in seed["clients"]:
             client = Client.objects.create(id=item["id"], name=item["name"])
+            account_ibans = []
             for acc in item["accounts"]:
                 balance = acc["balance"]
                 Account.objects.create(
@@ -83,7 +84,12 @@ def load_seed(path=None):
                     client=client,
                     balance=Decimal(balance) if balance is not None else None,
                     note=acc.get("note", ""),
+                    name=acc.get("name", ""),
                 )
+                account_ibans.append(acc["iban"])
+            if account_ibans:
+                client.primary_account_iban = account_ibans[0]
+                client.save(update_fields=["primary_account_iban"])
             for cp_id in seed["links"].get(str(item["id"]), []):
                 client.counterparties.add(Counterparty.objects.get(id=cp_id))
 

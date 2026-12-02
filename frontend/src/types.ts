@@ -17,6 +17,9 @@ export type SpeechStatus = {
 export type Account = {
   iban: string;
   client_id: number;
+  name: string;
+  display_name: string;
+  is_primary: boolean;
   balance: string | null;
   currency: string;
   note: string;
@@ -100,6 +103,35 @@ export type ContactDeleteProposal = {
   confirm_label: string;
 };
 
+export type BalanceInsight = {
+  kind: "balances";
+  accounts: {
+    iban: string;
+    display_name: string;
+    balance: string | null;
+    currency: string;
+    is_primary: boolean;
+  }[];
+  total: string | null;
+  currency: string;
+  known_count: number;
+  unknown_count: number;
+};
+
+export type SummaryInsight = {
+  kind: "summary";
+  date_from: string;
+  date_to: string;
+  count: number;
+  incoming: string;
+  outgoing: string;
+  net: string;
+  currency: string;
+  largest: { counterparty: string; amount: string; date: string } | null;
+};
+
+export type ChatInsight = BalanceInsight | SummaryInsight;
+
 export type ChatReply = {
   contact_form?: { name: string };
   contact_delete?: ContactDeleteProposal;
@@ -109,6 +141,7 @@ export type ChatReply = {
   clarification: boolean;
   error: string | null;
   suggestions: string[];
+  insights?: ChatInsight[];
   mode: string;
   llm_configured: boolean;
 };
