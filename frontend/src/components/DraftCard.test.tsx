@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api";
 import type { Account, Payment } from "../types";
 import { DraftCard } from "./DraftCard";
@@ -42,7 +42,13 @@ const draft: Payment = {
   checks: [],
 };
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => {
+  vi.spyOn(api, "paymentPasskey").mockImplementation(() => new Promise(() => {}));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const internalDraft: Payment = {
   ...draft,
@@ -55,6 +61,20 @@ const internalDraft: Payment = {
 };
 
 describe("DraftCard", () => {
+  it("enrolls a device key without confirming the draft", async () => {
+    vi.stubGlobal("PublicKeyCredential", class {});
+    vi.mocked(api.paymentPasskey).mockResolvedValue({ enrolled: false });
+    const enroll = vi.spyOn(api, "enrollPaymentPasskey").mockResolvedValue({ enrolled: true });
+    const confirm = vi.spyOn(api, "confirm");
+    render(<DraftCard clientId={20} draft={draft} onUpdate={() => {}} />);
+    const button = await screen.findByRole("button", { name: "Подключить ключ доступа" });
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Пароль платежей"), { target: { value: "private-test-password" } });
+    fireEvent.click(button);
+    expect(await screen.findByText(/подтвердите подпись платежа на устройстве/)).toBeInTheDocument();
+    expect(enroll).toHaveBeenCalledWith("private-test-password");
+    expect(confirm).not.toHaveBeenCalled();
+  });
   it("renders an internal transfer as own accounts without a UNP", () => {
     render(<DraftCard clientId={20} draft={internalDraft} onUpdate={() => {}} />);
 

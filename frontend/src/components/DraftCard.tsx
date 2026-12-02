@@ -32,6 +32,7 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [password, setPassword] = useState("");
+  const [passkeyEnrolled, setPasskeyEnrolled] = useState<boolean | null>(null);
   const [idempotencyKey] = useState(newIdempotencyKey);
   const [editing, setEditing] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
@@ -49,6 +50,15 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
     || form.amount !== amountValue
     || form.purpose !== draft.purpose
     || form.recipient_iban !== draft.recipient_iban;
+
+  useEffect(() => {
+    if (!awaiting) return;
+    let active = true;
+    api.paymentPasskey()
+      .then(({ enrolled }) => { if (active) setPasskeyEnrolled(enrolled); })
+      .catch(() => { if (active) setPasskeyEnrolled(null); });
+    return () => { active = false; };
+  }, [awaiting]);
 
   useEffect(() => {
     if (!editing || accounts !== null) return;
@@ -70,7 +80,7 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
     setLocalError(null);
     setPassword("");
     try {
-      const updated = await api.confirm(clientId, draft.id, idempotencyKey, password);
+      const updated = await api.confirm(clientId, draft.id, idempotencyKey, password, draft.updated_at);
       onUpdate(updated);
     } catch (err) {
       setLocalError(err instanceof ApiError ? err.message : "Неизвестная ошибка");
@@ -79,6 +89,21 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
       } catch {
         /* state stays as last known from backend */
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function enrollPasskey() {
+    if (lock || !password) return;
+    setBusy(true);
+    setLocalError(null);
+    setPassword("");
+    try {
+      await api.enrollPaymentPasskey(password);
+      setPasskeyEnrolled(true);
+    } catch (err) {
+      setLocalError(err instanceof ApiError ? err.message : "Не удалось подключить ключ доступа.");
     } finally {
       setBusy(false);
     }
@@ -293,8 +318,13 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
           )}
           {awaiting && (
             <p className="hint">
-              Введите пароль и нажмите «Подтвердить». Это имитация.
+              {passkeyEnrolled ? "После пароля подтвердите подпись платежа на устройстве." : "Введите пароль и нажмите «Подтвердить»."} Это имитация.
             </p>
+          )}
+          {awaiting && passkeyEnrolled === false && typeof PublicKeyCredential !== "undefined" && (
+            <button type="button" className="chip draft-edit-button" disabled={lock || !password} onClick={enrollPasskey}>
+              Подключить ключ доступа
+            </button>
           )}
         </>
       )}

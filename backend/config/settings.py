@@ -18,6 +18,11 @@ def _env_file(path):
 _env_file(BASE_DIR / ".env")
 
 PAYMENT_PASSWORD_HASH = os.environ.get("PAYMENT_PASSWORD_HASH", "")
+PAYMENT_PASSKEY_ORIGINS = tuple(
+    origin.strip() for origin in os.environ.get(
+        "PAYMENT_PASSKEY_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173",
+    ).split(",") if origin.strip()
+)
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key")
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"

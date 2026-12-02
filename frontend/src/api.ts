@@ -38,6 +38,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+async function deviceCredential(operation: () => Promise<Credential | null>) {
+  try {
+    const credential = await operation();
+    if (!(credential instanceof PublicKeyCredential)) throw new Error();
+    return credential.toJSON();
+  } catch {
+    throw new ApiError("PASSKEY_DEVICE", "Проверка на устройстве отменена или недоступна. Повторите на устройстве с ключом доступа.");
+  }
+}
+
 export const api = {
   contacts: (clientId: number) => request<{ counterparties: Contact[] }>(`/v1/counterparties?client_id=${clientId}`),
   saveContact: (clientId: number, fields: ContactFields | { contact_id: string; iban: string }) =>
@@ -88,12 +98,36 @@ export const api = {
     request<{ payments: Payment[] }>(`/v1/payments?client_id=${clientId}`),
   payment: (clientId: number, id: string) =>
     request<Payment>(`/v1/payments/${id}?client_id=${clientId}`),
-  confirm: (clientId: number, id: string, idempotencyKey: string, password: string) =>
-    request<Payment>(`/v1/payments/${id}/confirm`, {
+  paymentPasskey: () => request<{ enrolled: boolean }>("/v1/payment-passkey"),
+  enrollPaymentPasskey: async (password: string) => {
+    const { token, options } = await request<{ token: string; options: PublicKeyCredentialCreationOptionsJSON }>(
+      "/v1/payment-passkey/options", { method: "POST", body: JSON.stringify({ payment_password: password }) },
+    );
+    const credential = await deviceCredential(() => navigator.credentials.create({
+      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+    }));
+    return request<{ enrolled: boolean }>("/v1/payment-passkey/register", {
+      method: "POST", body: JSON.stringify({ token, credential }),
+    });
+  },
+  confirm: async (clientId: number, id: string, idempotencyKey: string, password: string, updatedAt: string) => {
+    const challenge = await request<
+      { required: false } | { required: true; token: string; options: PublicKeyCredentialRequestOptionsJSON }
+    >(`/v1/payments/${id}/signature-options`, {
+      method: "POST", body: JSON.stringify({ client_id: clientId, confirmation_key: idempotencyKey, updated_at: updatedAt }),
+    });
+    const proof = challenge.required ? {
+      token: challenge.token,
+      credential: await deviceCredential(() => navigator.credentials.get({
+        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(challenge.options),
+      })),
+    } : undefined;
+    return request<Payment>(`/v1/payments/${id}/confirm`, {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({ client_id: clientId, confirmed: true, payment_password: password }),
-    }),
+      body: JSON.stringify({ client_id: clientId, confirmed: true, payment_password: password, passkey_proof: proof }),
+    });
+  },
   cancel: (clientId: number, id: string) =>
     request<Payment>(`/v1/payments/${id}/cancel`, {
       method: "POST",

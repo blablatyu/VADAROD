@@ -13,6 +13,7 @@ from banking.models import Account, BankTransaction, Counterparty
 from common.http import ApiError, money
 
 from .models import ALLOWED_TRANSITIONS, AuditEvent, Payment, PaymentKind, PaymentStatus
+from .passkeys import verify_payment
 
 ACTIVE_STATUSES = [PaymentStatus.AWAITING_CONFIRMATION, PaymentStatus.PROCESSING, PaymentStatus.SUCCEEDED]
 
@@ -449,7 +450,7 @@ def update_payment_draft(payment_id, client_id, **changes):
     return _payment_dict(payment, checks)
 
 
-def confirm_payment(payment_id, client_id, idempotency_key, confirmed):
+def confirm_payment(payment_id, client_id, idempotency_key, confirmed, *, origin=None, passkey_proof=None):
     """Исполняет платёж только после явного подтверждения и с уникальным ключом идемпотентности."""
     if confirmed is not True:
         raise ApiError("CONFIRMATION_REQUIRED", "Платёж не исполнен: нужно явное подтверждение пользователя.", 400)
@@ -474,6 +475,7 @@ def confirm_payment(payment_id, client_id, idempotency_key, confirmed):
         if Payment.objects.filter(idempotency_key=idempotency_key).exists():
             raise ApiError("IDEMPOTENCY_KEY_REUSED", "Ключ идемпотентности уже использован.", 409)
 
+        signature = verify_payment(payment, idempotency_key, origin, passkey_proof)
         # Остаток и лимиты могли измениться после подготовки черновика.
         if payment.kind == PaymentKind.INTERNAL:
             checks, _ = validate_internal_transfer(
@@ -489,6 +491,8 @@ def confirm_payment(payment_id, client_id, idempotency_key, confirmed):
         if errors:
             validation_failure = errors[0]
         else:
+            if signature:
+                audit(client_id, "PAYMENT_SIGNED_WEBAUTHN", payment, **signature)
             payment.idempotency_key = idempotency_key
             transition(payment, PaymentStatus.PROCESSING)
             payment.save(update_fields=["status", "idempotency_key", "updated_at"])
