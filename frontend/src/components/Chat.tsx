@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { startVoiceInput, getRecognitionCtor, localRussianVoices, pickRussianVoice } from "../voice";
-import type { ChatReply, Payment, Step } from "../types";
+import type { ChatReply, ContactFields, Payment, Step } from "../types";
 import { DraftCard } from "./DraftCard";
 import { ContactForm } from "./Contacts";
 import { Icon } from "./Icon";
@@ -231,6 +231,20 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
     engine.speak(utterance);
   }
 
+  async function saveContact(fields: ContactFields) {
+    if (sending.current) throw new Error("Дождитесь ответа помощника.");
+    if (!sessionId) throw new Error("Откройте карточку заново командой «Добавить контакт».");
+    sending.current = true;
+    setPending(true);
+    try {
+      const { reply } = await api.saveChatContact(clientId, sessionId, fields);
+      setMessages(items => [...items, { id: nextId.current++, role: "assistant", reply }]);
+    } finally {
+      sending.current = false;
+      setPending(false);
+    }
+  }
+
   async function send(text: string, receipt?: File) {
     const message = text.trim();
     if (!message || sending.current || clearDialog.current?.open) return;
@@ -458,9 +472,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
               <DraftCard clientId={clientId} draft={m.reply.draft} onUpdate={updateDraft} />
             )}
             {m.id === lastReply?.id && m.reply.contact_form && (
-              <ContactForm name={m.reply.contact_form.name} onSave={async ({ name, unp, iban }) => {
-                await send(`Добавить контакт ${name}; УНП ${unp}; IBAN ${iban}`);
-              }} />
+              <ContactForm name={m.reply.contact_form.name} onSave={saveContact} />
             )}
             {m.id === lastReply?.id && m.reply.suggestions.includes("Сохранить контакт") && (
               <div className="chips">

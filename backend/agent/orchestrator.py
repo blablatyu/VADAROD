@@ -8,6 +8,7 @@ from random import choice
 from decimal import Decimal
 
 from django.conf import settings
+from django.db import transaction
 from banking.services import create_demo_contact
 
 from common.http import ApiError, money
@@ -579,24 +580,27 @@ _BANKING_TERMS = re.compile(
 )
 
 
+@transaction.atomic
+def save_contact(session, fields):
+    contact = create_demo_contact(session.client_id, **fields)
+    session.memory.pop("new_contact", None)
+    session.last_counterparty_id = contact.pk
+    result = _reply(f"Демо-контакт «{contact.name}» сохранён.")
+    if session.pending.get("intent") == "PREPARE_PAYMENT" and session.pending.get("_awaiting") == "recipient":
+        session.pending.update(counterparty_id=contact.pk, counterparty_query=None, recipient_iban=None)
+        result["suggestions"] = ["Продолжить перевод"]
+    session.save(update_fields=["pending", "last_counterparty_id", "memory"])
+    return result
+
+
 def _contact_message(session, text, normalized):
     proposal = session.memory.get("new_contact")
     if normalized == "сохранить контакт" and proposal:
         try:
-            contact = create_demo_contact(session.client_id, **proposal)
+            return save_contact(session, proposal)
         except ApiError as exc:
             session.memory.pop("new_contact", None)
             return _reply(exc.message, error=exc.code, clarification=True)
-        session.memory.pop("new_contact", None)
-        session.last_counterparty_id = contact.pk
-        session.save(update_fields=["last_counterparty_id"])
-        if session.pending.get("intent") == "PREPARE_PAYMENT" and session.pending.get("_awaiting") == "recipient":
-            session.pending.update(counterparty_id=contact.pk, counterparty_query=None, recipient_iban=None)
-            session.save(update_fields=["pending"])
-        result = _reply(f"Демо-контакт «{contact.name}» сохранён.")
-        if session.pending.get("intent") == "PREPARE_PAYMENT":
-            result["suggestions"] = ["Продолжить перевод"]
-        return result
     if normalized == "отменить добавление контакта" and proposal:
         session.memory.pop("new_contact", None)
         return _reply("Добавление контакта отменено.")
@@ -614,11 +618,9 @@ def _contact_message(session, text, normalized):
     name = re.split(r"\b(?:УНП|IBAN)\b", details, maxsplit=1, flags=re.I)[0].strip(' ;,«»"')
     if not unp or not iban or not 2 <= len(name) <= 120:
         session.memory.pop("new_contact", None)
-        return _reply(
-            "Пришлите одним сообщением: «Добавить контакт " + (name or "ООО Пример") +
-            "; УНП 900000001; IBAN BY00TEST00000000000000000001». Используйте только демо-реквизиты.",
-            clarification=True,
-        )
+        result = _reply("Заполните карточку демо-контакта и нажмите «Сохранить контакт».")
+        result.update(contact_form={"name": name[:120]}, suggestions=[])
+        return result
     fields = {"name": name, "unp": unp[1], "iban": iban[0].upper()}
     session.memory["new_contact"] = fields
     result = _reply(f"Добавить «{name}» в демо-справочник?\nУНП: {fields['unp']}\nIBAN: {fields['iban']}")

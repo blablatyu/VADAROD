@@ -27,7 +27,7 @@ export function ContactForm({ name = "", accountOnly = false, onSave }: {
       <label>Демо-IBAN<input required maxLength={42} value={fields.iban}
         onChange={event => setFields({ ...fields, iban: event.target.value })} /></label>
       {error && <p role="alert" className="check-error">{error}</p>}
-      <button type="submit" className="btn btn-primary" disabled={busy}>{accountOnly ? "Сохранить счёт" : "Проверить и сохранить"}</button>
+      <button type="submit" className="btn btn-primary" disabled={busy}>{accountOnly ? "Сохранить счёт" : "Сохранить контакт"}</button>
     </form>
   );
 }
