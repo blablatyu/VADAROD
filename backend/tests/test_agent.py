@@ -129,6 +129,29 @@ class SpeechStatusTests(SimpleTestCase):
 
 @override_settings(LLM_PROVIDER="none")
 class AgentFlowTests(TestCase):
+    def test_contact_card_saves_directly_and_keeps_payment_context(self):
+        from banking.services import search_counterparties
+
+        self._say("Переведи 42 BYN маме за продукты")
+        form = self._say("Добавить контакт Мама")
+        self.assertEqual(form["contact_form"], {"name": "Мама"})
+        self.assertNotIn("одним сообщением", form["reply"])
+        fields = {"client_id": 20, "session_id": self.session.pk, "name": "Мама", "unp": "900000220"}
+        invalid = self.client.post("/api/v1/chat/contact", {**fields, "iban": "BY00"}, content_type="application/json")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertFalse(search_counterparties(20, "Мама"))
+        saved = self.client.post(
+            "/api/v1/chat/contact", {**fields, "iban": "BY00TEST00000000000000000220"}, content_type="application/json",
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["reply"]["suggestions"], ["Продолжить перевод"])
+        self.assertEqual(saved.json()["session"]["last_counterparty_id"], search_counterparties(20, "Мама")[0]["id"])
+        self.assertFalse(search_counterparties(21, "Мама"))
+        draft = self._say("Продолжить перевод")["draft"]
+        self.assertEqual(draft["recipient_name"], "Мама")
+        self.assertEqual(draft["amount"], "42.00")
+        self.assertEqual(draft["status"], PaymentStatus.AWAITING_CONFIRMATION)
+
     @override_settings(LLM_PROVIDER="llama.cpp")
     def test_explicit_recipient_replaces_previous_contact_without_model(self):
         self._say("Найди ООО Бета")
