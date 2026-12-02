@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   cleanVoiceText,
   getRecognitionCtor,
@@ -47,5 +47,26 @@ describe("voice input helpers", () => {
     });
     expect(started).toBeNull();
     expect(messages.join(" ")).toContain("недоступен");
+  });
+
+  it("only starts on-device recognition", () => {
+    const start = vi.fn();
+    vi.stubGlobal("SpeechRecognition", class { start = start; });
+    const handlers = { onFinal: vi.fn(), onError: vi.fn(), onEnd: vi.fn() };
+    try {
+      expect(startVoiceInput(handlers)).toBeNull();
+      expect(start).not.toHaveBeenCalled();
+
+      vi.stubGlobal("SpeechRecognition", class {
+        private local = false;
+        get processLocally() { return this.local; }
+        set processLocally(value: boolean) { this.local = value; }
+        start() { start(this.local); }
+      });
+      expect(startVoiceInput(handlers)).not.toBeNull();
+      expect(start).toHaveBeenCalledWith(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

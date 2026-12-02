@@ -6,7 +6,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from agent import llm, orchestrator, parser, pronunciation, speech
-from agent.models import ChatSession
+from agent.models import AgentToolEvent, ChatSession
 from banking.models import Account, BankTransaction
 from banking.seed import load_seed
 from payments.models import Payment, PaymentStatus
@@ -364,17 +364,86 @@ class AgentFlowTests(TestCase):
         self.assertIn("отсутствует в данных", result["reply"])
         self.assertNotIn("1250.00", result["reply"])
 
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_selected_operation_feeds_draft_confirmation_and_explanation(self):
+        operation = BankTransaction.objects.create(
+            client_id=CLIENT_20, date="2026-11-20", counterparty_name="ООО Альфа",
+            amount="37.25", direction="OUT", purpose="Бумага",
+        )
+        with patch("agent.llm.plan", side_effect=llm.ModelUnavailable):
+            found = self._say("Найди последнюю операцию с Альфой")
+        for expected in ("2026-11-20", "37.25", "Бумага", "история исполненных операций"):
+            self.assertIn(expected, found["reply"])
+        BankTransaction.objects.create(
+            client_id=CLIENT_20, date="2026-11-23", counterparty_name="ООО Альфа",
+            amount="99.00", direction="OUT", purpose="Аренда",
+        )
+        before = self._balance()
+        with patch("agent.llm.plan", side_effect=AssertionError("Selected operation should be resolved from session")):
+            repeated = self._say("Повтори этот платёж")
+        draft = repeated["draft"]
+        self.assertEqual(repeated["steps"][0]["params"]["transaction_id"], operation.pk)
+        self.assertEqual((draft["amount"], draft["purpose"]), ("37.25", "Бумага"))
+        self.assertEqual(self._balance(), before)
+        self._say("да")
+        self.assertEqual(self._balance(), before)
+
+        url = f"/api/v1/payments/{draft['id']}"
+        confirmation = self.client.post(
+            f"{url}/confirm", {"client_id": CLIENT_20, "confirmed": True},
+            content_type="application/json", headers={"Idempotency-Key": "repeat-from-history"},
+        )
+        self.assertEqual(confirmation.json()["status"], PaymentStatus.SUCCEEDED)
+        self.assertNotEqual(self._balance(), before)
+        with patch("agent.llm.plan", side_effect=AssertionError("Explanation should use stored steps")):
+            explanation = self._say("Почему ты так решил?")
+        self.assertIn("Проверяю выбранную исходящую операцию", explanation["reply"])
+        self.assertIn("Текущие данные", explanation["reply"])
+        self.assertIn(confirmation.json()["bank_reference"], explanation["reply"])
+
+        trace_url = f"/api/v1/sessions/{self.session.pk}/trace"
+        trace = self.client.get(trace_url, {"client_id": CLIENT_20}).json()["events"]
+        self.assertEqual(trace[-1]["tool"], "get_payment_status")
+        self.assertEqual(trace[-1]["payment_id"], draft["id"])
+        self.assertTrue(any(event["tool"] == "prepare_payment" for event in trace))
+        self.assertEqual(self.client.get(trace_url, {"client_id": 21}).status_code, 404)
+        audit = self.client.get(f"{url}/audit", {"client_id": CLIENT_20}).json()["events"]
+        self.assertIn("CONFIRMED_PROCESSING", [event["event"] for event in audit])
+        self.client.delete(f"/api/v1/sessions/{self.session.pk}?client_id={CLIENT_20}")
+        self.assertTrue(AgentToolEvent.objects.filter(payment_id=draft["id"], session__isnull=True).exists())
+
+    def test_explicit_refusal_cancels_the_draft_without_a_debit(self):
+        before = self._balance()
+        draft = self._say("Подготовь платёж ООО Альфа на 25 BYN за аренду")["draft"]
+        self.assertEqual(self._say("Нет")["draft"]["status"], PaymentStatus.CANCELLED)
+        self.assertEqual(self._balance(), before)
+        audit = self.client.get(f"/api/v1/payments/{draft['id']}/audit", {"client_id": CLIENT_20}).json()["events"]
+        self.assertEqual(audit[-1]["event"], "PAYMENT_CANCELLED")
+        self.assertIn("отмен", self._say("Почему ты так решил?")["reply"].lower())
+
+    def test_empty_search_clears_previously_selected_operation(self):
+        self._say("Найди последнюю операцию с ООО Альфа")
+        empty = self._say("Найди последнюю операцию с ООО Неизвестный")
+        self.assertIn("расширьте период", empty["reply"])
+        repeated = self._say("Повтори этот платёж")
+        self.assertIsNone(repeated["draft"])
+        self.assertIn("Какой платёж", repeated["reply"])
+
     def test_forecast_explains_facts_and_assumptions(self):
         reply = self._say("Оцени остаток через 14 дней")
         self.assertIn("18391.30", reply["reply"])
         self.assertIn("Допущение", reply["reply"])
         self.assertIn("истори", self._say("Почему ты так решил?")["reply"])
 
+    @override_settings(MOCK_BANK_READ_MODE="error")
     def test_service_error_offers_a_retry(self):
-        with patch("agent.tools.banking.list_transactions", side_effect=ApiError("BANK_ERROR", "Банк недоступен.", 500)):
-            reply = self._say("Покажи операции")
+        reply = self._say("Покажи операции")
         self.assertEqual(reply["steps"][-1]["http_status"], 500)
         self.assertIn("Попробуйте ещё раз", reply["reply"])
+        explanation = self._say("Почему ты так решил?")
+        self.assertIn("Не удалось получить операции", explanation["reply"])
+        failure = AgentToolEvent.objects.get(session=self.session, http_status=500)
+        self.assertEqual(failure.error_code, "BANK_READ_UNAVAILABLE")
 
     def test_invalid_amount_cannot_generate_a_draft(self):
         for value in ("-10", "0", "0.001", "10000000000000000000000000000"):

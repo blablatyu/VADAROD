@@ -55,6 +55,7 @@ STATIC_URL = "static/"
 DEMO_CURRENCY = os.environ.get("DEMO_CURRENCY", "BYN")
 PAYMENT_LIMIT = Decimal(os.environ.get("PAYMENT_LIMIT", "10000"))
 MOCK_BANK_MODE = os.environ.get("MOCK_BANK_MODE", "ok")
+MOCK_BANK_READ_MODE = os.environ.get("MOCK_BANK_READ_MODE", "ok")
 DEMO_SEED_PATH = BASE_DIR / "data" / "demo_seed.json"
 DEMO_TODAY = os.environ.get("DEMO_TODAY", "2026-11-24")
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "none")

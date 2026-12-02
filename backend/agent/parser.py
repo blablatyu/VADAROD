@@ -312,6 +312,12 @@ def parse(text):
         result["counterparty_query"] = _bare_name(t)
     if result["intent"] in {"PREPARE_PAYMENT", "FIND_COUNTERPARTY"} and _norm(result["counterparty_query"]) in {"маме", "маму", "мамы"}:
         result["counterparty_query"] = "Мама"
+    if result["intent"] == "TRANSACTIONS" and not (result["counterparty_query"] or result["counterparty_id"]):
+        target = re.search(r"\b(?:операци\w*|плат[её]ж\w*|перевод\w*)\s+(?:с\s+|для\s+|в пользу\s+)?(.+)", t, re.I)
+        if target:
+            candidate = re.split(r"\s+за\s+|\s+с\s+\d", target[1], maxsplit=1, flags=re.I)[0].strip(" .!?")
+            if candidate and not re.match(r"^(?:за\b|\d|вчера\b|сегодня\b|на\s+неделе\b|по\s+счет)", _norm(candidate)):
+                result["counterparty_query"] = candidate
     if result["intent"] in {"FIND_COUNTERPARTY", "PREPARE_PAYMENT", "REPEAT_PAYMENT", "TRANSACTIONS"}:
         unp = re.search(r"\bУНП\s*(\d{9})\b", t, re.IGNORECASE)
         if unp:

@@ -78,6 +78,7 @@ def _get_transactions(args, ctx):
         "transactions": banking.list_transactions(
             args["client_id"], date_from=date_from, date_to=date_to, limit=args.get("limit", 50),
             query=args.get("query"), direction=args.get("direction"),
+            transaction_id=args.get("transaction_id"), exact_counterparty=args.get("exact_counterparty", False),
         ),
         "date_from": date_from,
         "date_to": date_to,
@@ -133,7 +134,7 @@ SPECS = {
         _get_transactions, True, "Получить исполненные операции",
         {"client_id": ("int", True), "days": ("int", False), "date_from": ("str", False),
          "date_to": ("str", False), "limit": ("int", False), "query": ("str", False),
-         "direction": ("str", False)},
+         "direction": ("str", False), "transaction_id": ("int", False), "exact_counterparty": ("bool", False)},
     ),
     "get_counterparties": (
         _get_counterparties, True, "Найти контрагента в справочнике",
