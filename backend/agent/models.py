@@ -33,3 +33,29 @@ class AgentToolEvent(models.Model):
     error_code = models.CharField(max_length=60, blank=True)
     payment_id = models.CharField(max_length=40, blank=True)
     outcome = models.JSONField(default=dict)
+
+
+class Reminder(models.Model):
+    client = models.ForeignKey(Client, on_delete=models.CASCADE)
+    creation_token = models.CharField(max_length=32, unique=True)
+    title = models.CharField(max_length=180)
+    next_due = models.DateTimeField(db_index=True, null=True)
+    interval_months = models.PositiveSmallIntegerField(default=0)
+    interval_days = models.PositiveSmallIntegerField(default=0)
+    anchor_day = models.PositiveSmallIntegerField()
+    lead_minutes = models.JSONField()
+    cancelled = models.BooleanField(default=False)
+
+
+class ReminderSms(models.Model):
+    reminder = models.ForeignKey(Reminder, on_delete=models.CASCADE)
+    due = models.DateTimeField()
+    scheduled_at = models.DateTimeField(db_index=True)
+    retry_at = models.DateTimeField()
+    delivered_at = models.DateTimeField(null=True)
+    simulated = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["reminder", "due", "scheduled_at"], name="unique_reminder_sms"),
+        ]

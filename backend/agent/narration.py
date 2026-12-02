@@ -64,7 +64,7 @@ def narrate(session, text, result):
         return result
     result["reply_narration"] = content
     if _details_useful(result):
-        result["reply_details"] = template
+        result.setdefault("reply_details", template)
     return result
 
 

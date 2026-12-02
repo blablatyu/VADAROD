@@ -17,6 +17,13 @@ def _env_file(path):
 
 _env_file(BASE_DIR / ".env")
 
+PAYMENT_PASSWORD_HASH = os.environ.get("PAYMENT_PASSWORD_HASH", "")
+PAYMENT_PASSKEY_ORIGINS = tuple(
+    origin.strip() for origin in os.environ.get(
+        "PAYMENT_PASSKEY_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173",
+    ).split(",") if origin.strip()
+)
+
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key")
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
@@ -90,3 +97,7 @@ VOICE_SILERO_URL = os.environ.get("VOICE_SILERO_URL") or (
     "https://models.silero.ai/models/tts/ru/v5_6_ru.pt"
 )
 PIPER_VOICE_PATH = os.environ.get("PIPER_VOICE_PATH", "")
+
+REMINDER_SMS_URL = os.environ.get("REMINDER_SMS_URL", "")
+REMINDER_SMS_TOKEN = os.environ.get("REMINDER_SMS_TOKEN", "")
+REMINDER_SMS_RECIPIENTS = os.environ.get("REMINDER_SMS_RECIPIENTS", "")

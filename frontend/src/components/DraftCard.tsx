@@ -31,6 +31,8 @@ function formFromDraft(draft: Payment): DraftForm {
 export function DraftCard({ clientId, draft, onUpdate }: Props) {
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [passkeyEnrolled, setPasskeyEnrolled] = useState<boolean | null>(null);
   const [idempotencyKey] = useState(newIdempotencyKey);
   const [editing, setEditing] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
@@ -50,6 +52,15 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
     || form.recipient_iban !== draft.recipient_iban;
 
   useEffect(() => {
+    if (!awaiting) return;
+    let active = true;
+    api.paymentPasskey()
+      .then(({ enrolled }) => { if (active) setPasskeyEnrolled(enrolled); })
+      .catch(() => { if (active) setPasskeyEnrolled(null); });
+    return () => { active = false; };
+  }, [awaiting]);
+
+  useEffect(() => {
     if (!editing || accounts !== null) return;
     let active = true;
     api.accounts(clientId)
@@ -60,13 +71,16 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
 
   useEffect(() => {
     setForm(formFromDraft(draft));
-  }, [draft.account_iban, draft.amount, draft.purpose, draft.recipient_iban]);
+    setPassword("");
+  }, [draft.id, draft.status, draft.account_iban, draft.amount, draft.purpose, draft.recipient_iban]);
 
   async function confirm() {
+    if (lock || !password) return;
     setBusy(true);
     setLocalError(null);
+    setPassword("");
     try {
-      const updated = await api.confirm(clientId, draft.id, idempotencyKey);
+      const updated = await api.confirm(clientId, draft.id, idempotencyKey, password, draft.updated_at);
       onUpdate(updated);
     } catch (err) {
       setLocalError(err instanceof ApiError ? err.message : "Неизвестная ошибка");
@@ -80,7 +94,23 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
     }
   }
 
+  async function enrollPasskey() {
+    if (lock || !password) return;
+    setBusy(true);
+    setLocalError(null);
+    setPassword("");
+    try {
+      await api.enrollPaymentPasskey(password);
+      setPasskeyEnrolled(true);
+    } catch (err) {
+      setLocalError(err instanceof ApiError ? err.message : "Не удалось подключить ключ доступа.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function cancel() {
+    setPassword("");
     setBusy(true);
     try {
       onUpdate(await api.cancel(clientId, draft.id));
@@ -92,6 +122,7 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
   }
 
   function startEditing() {
+    setPassword("");
     setForm(formFromDraft(draft));
     setEditError(null);
     setEditing(true);
@@ -269,19 +300,31 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
             </button>
           )}
           {awaiting && (
+            <label className="payment-password">
+              Пароль платежей
+              <input type="password" autoComplete="off" maxLength={128} value={password}
+                disabled={lock} onChange={(event) => setPassword(event.target.value)} />
+            </label>
+          )}
+          {awaiting && (
             <div className="draft-actions">
               <button type="button" className="btn btn-ghost" disabled={lock} onClick={cancel}>
                 Отмена
               </button>
-              <button type="button" className="btn btn-primary" disabled={lock} onClick={confirm}>
+              <button type="button" className="btn btn-primary" disabled={lock || !password} onClick={confirm}>
                 Подтвердить
               </button>
             </div>
           )}
           {awaiting && (
             <p className="hint">
-              {internal ? "Перевод" : "Платёж"} не будет выполнен, пока вы не нажмёте «Подтвердить». Это имитация.
+              {passkeyEnrolled ? "После пароля подтвердите подпись платежа на устройстве." : "Введите пароль и нажмите «Подтвердить»."} Это имитация.
             </p>
+          )}
+          {awaiting && passkeyEnrolled === false && typeof PublicKeyCredential !== "undefined" && (
+            <button type="button" className="chip draft-edit-button" disabled={lock || !password} onClick={enrollPasskey}>
+              Подключить ключ доступа
+            </button>
           )}
         </>
       )}
@@ -293,7 +336,7 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
         <p className="check check-error">✕ Платёж не выполнен: {draft.error_message || draft.error_code}</p>
       )}
       {draft.status === "CANCELLED" && <p className="check check-info">i Платёж отменён.</p>}
-      {localError && <p className="check check-error">✕ {localError}</p>}
+      {localError && <p className="check check-error" role="alert">✕ {localError}</p>}
       {!awaiting && !TERMINAL.includes(draft.status) && (
         <p className="hint">Статус: {draft.status_label}</p>
       )}

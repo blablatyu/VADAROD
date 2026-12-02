@@ -1,6 +1,8 @@
 from common.http import ApiError, api, json_body, ok, require_int, require_str
 
-from . import services
+from . import passkeys, services
+from .authorization import verify_payment_password
+from .models import Payment, PaymentPasskey, PaymentStatus
 
 
 def _client_id_from_request(request):
@@ -91,15 +93,55 @@ def payment_audit(request, payment_id):
 
 
 @api(["POST"])
+def passkey_registration_options(request):
+    verify_payment_password(json_body(request).get("payment_password"))
+    return ok(passkeys.registration_options(request.headers.get("Origin")))
+
+
+@api(["POST"])
+def passkey_register(request):
+    body = json_body(request)
+    passkeys.register(request.headers.get("Origin"), body.get("token"), body.get("credential"))
+    return ok({"enrolled": True}, 201)
+
+
+@api(["GET"])
+def passkey_status(request):
+    return ok({"enrolled": PaymentPasskey.objects.exists()})
+
+
+@api(["POST"])
+def payment_signature_options(request, payment_id):
+    body = json_body(request)
+    client_id = require_int(body, "client_id")
+    key = require_str(body, "confirmation_key", max_length=80)
+    payment = Payment.objects.filter(pk=payment_id, client_id=client_id).first()
+    if payment is None:
+        raise ApiError("PAYMENT_NOT_FOUND", "Платёж не найден.", 404)
+    if payment.status != PaymentStatus.AWAITING_CONFIRMATION:
+        # A retry returns the prior result without signing or executing again.
+        if payment.idempotency_key == key:
+            return ok({"required": False})
+        raise ApiError("INVALID_STATE_TRANSITION", "Этот платёж уже обработан.", 409)
+    if body.get("updated_at") != payment.updated_at.isoformat():
+        raise ApiError("PAYMENT_CHANGED", "Черновик изменился. Проверьте обновлённые реквизиты.", 409)
+    return ok(passkeys.payment_options(request.headers.get("Origin"), payment, key))
+
+
+@api(["POST"])
 def confirm(request, payment_id):
     body = json_body(request)
     key = request.headers.get("Idempotency-Key", "").strip()
+    if body.get("confirmed") is True:
+        verify_payment_password(body.get("payment_password"))
     return ok(
         services.confirm_payment(
             payment_id,
             require_int(body, "client_id"),
             key,
             body.get("confirmed"),
+            origin=request.headers.get("Origin"),
+            passkey_proof=body.get("passkey_proof"),
         )
     )
 

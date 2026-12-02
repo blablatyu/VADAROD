@@ -76,3 +76,11 @@ class AuditEvent(models.Model):
 
     class Meta:
         ordering = ["id"]
+
+
+class PaymentPasskey(models.Model):
+    # One owner for the entire local demo, including all selectable profiles.
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    credential_id = models.BinaryField()
+    public_key = models.BinaryField()
+    sign_count = models.PositiveBigIntegerField()

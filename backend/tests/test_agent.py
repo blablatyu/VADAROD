@@ -5,6 +5,7 @@ from datetime import date
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.contrib.auth.hashers import make_password
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
@@ -480,6 +481,28 @@ class AgentFlowTests(TestCase):
         self.assertIn("Расходы: 18391.30", reply["reply"])
         self.assertNotIn("42830.00", reply["reply"])
 
+    def test_reports_filter_history_and_keep_category_when_period_changes(self):
+        BankTransaction.objects.create(client_id=20, date="2026-11-24", counterparty_name="Тестовое поступление",
+                                       amount="12.34", direction="IN")
+        BankTransaction.objects.create(client_id=20, date="2026-11-24", counterparty_name="Тестовое списание",
+                                       amount="56.78", direction="OUT")
+        report = self._say("Список пополнений с 24.11.2026 по 24.11.2026")
+        self.assertIn("+12.34 BYN · Тестовое поступление", report["reply"])
+        self.assertIn("+12.34 BYN · Тестовое поступление", report["reply_details"])
+        self.assertNotIn("56.78", report["reply"])
+        follow_up = self._say("А за две недели?")
+        self.assertIn("Поступления с 2026-11-11", follow_up["reply"])
+        self.assertEqual(follow_up["steps"][0]["params"]["direction"], "IN")
+        self.assertFalse(Payment.objects.exists())
+
+    def test_transfer_report_uses_executed_documents_and_validates_period(self):
+        report = self._say("Отчёт по переводам с 2026-11-11 по 2026-11-12")["reply"]
+        self.assertIn("Исполненные переводы", report)
+        self.assertIn("Расходы: 2090.50", report)
+        self.assertIn("−840.50 BYN · ООО Альфа", report)
+        self.assertIn("Начальная дата", self._say("Отчёт по операциям с 24.11.2026 по 01.11.2026")["reply"])
+        self.assertIn("Проверьте даты", self._say("Отчёт по операциям с 31.02.2026 по 01.11.2026")["reply"])
+
     def test_year_summary_and_month_follow_up(self):
         year = self._say("Покажи сводку за год")["reply"]
         self.assertIn("Крупнейшее списание", year)
@@ -677,10 +700,11 @@ class AgentFlowTests(TestCase):
         self.assertEqual(self._balance(), before)
 
         url = f"/api/v1/payments/{draft['id']}"
-        confirmation = self.client.post(
-            f"{url}/confirm", {"client_id": CLIENT_20, "confirmed": True},
-            content_type="application/json", headers={"Idempotency-Key": "repeat-from-history"},
-        )
+        with override_settings(PAYMENT_PASSWORD_HASH=make_password("test-payment-password")):
+            confirmation = self.client.post(
+                f"{url}/confirm", {"client_id": CLIENT_20, "confirmed": True, "payment_password": "test-payment-password"},
+                content_type="application/json", headers={"Idempotency-Key": "repeat-from-history"},
+            )
         self.assertEqual(confirmation.json()["status"], PaymentStatus.SUCCEEDED)
         self.assertNotEqual(self._balance(), before)
         with patch("agent.llm.plan", side_effect=AssertionError("Explanation should use stored steps")):
