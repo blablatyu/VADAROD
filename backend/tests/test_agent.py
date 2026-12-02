@@ -9,7 +9,7 @@ from django.contrib.auth.hashers import make_password
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
-from agent import llm, orchestrator, parser, pronunciation, speech
+from agent import knowledge, llm, orchestrator, parser, pronunciation, speech
 from agent.models import AgentToolEvent, ChatSession
 from banking.models import Account, BankTransaction, CurrencyRate
 from banking.seed import load_seed
@@ -30,6 +30,14 @@ class ParserTests(SimpleTestCase):
         for text in ("что ты умеешь", "чем помочь?", "справка"):
             with self.subTest(text=text):
                 self.assertEqual(parser.parse(text)["intent"], "HELP")
+
+    def test_howto_wording_does_not_invent_counterparty(self):
+        for text in (
+            "мне нужно произвести платеж, как это сделать",
+            "объясни мне как перевести на ип",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parser.parse(text)["counterparty_query"])
 
     def test_why_rejected_ignores_yo_letter(self):
         self.assertEqual(parser.parse("почему платёж не прошёл")["intent"], "WHY_REJECTED")
@@ -133,6 +141,18 @@ class ParserTests(SimpleTestCase):
                 self.assertEqual(intent["counterparty_query"], name)
                 self.assertEqual(intent["amount"], "50")
                 self.assertEqual(intent["currency"], code)
+
+    def test_conversational_fillers_do_not_pollute_contact_name(self):
+        for text in (
+            "кароче переведи на альфа 20 долларов",
+            "переведи кароче альфа 20 долларов",
+            "ну слушай, переведи просто на альфа 20 баксов",
+        ):
+            with self.subTest(text=text):
+                intent = parser.parse(text)
+                self.assertEqual(intent["counterparty_query"], "альфа")
+                self.assertEqual(intent["amount"], "20")
+                self.assertEqual(intent["currency"], "USD")
 
     def test_past_tense_payment_questions_are_history(self):
         for text in (
@@ -579,6 +599,24 @@ class AgentFlowTests(TestCase):
         self.assertIn("по курсу НБРБ 3.278900", reply["reply"])
 
     @override_settings(RATES_CURRENCIES=("USD",))
+    def test_colloquial_filler_does_not_break_counterparty_lookup(self):
+        CurrencyRate.objects.create(
+            code="USD", name="Доллар США", scale=1, official_rate="3.2789",
+            rate_date=date(2026, 12, 3), fetched_at=timezone.now(), source="НБРБ",
+        )
+        reply = self._say("кароче переведи на альфа 20 долларов")
+
+        self.assertNotIn("Контакт не найден", reply["reply"])
+        self.assertIsNone(reply.get("contact_form"))
+        self.assertIn("назначение", reply["reply"])
+
+        draft = self._say("за консультацию")["draft"]
+        self.assertIsNotNone(draft)
+        self.assertEqual(draft["recipient_name"], "ООО Альфа")
+        self.assertEqual(draft["source_amount"], "20.00")
+        self.assertEqual(draft["source_currency"], "USD")
+
+    @override_settings(RATES_CURRENCIES=("USD",))
     def test_rates_question_uses_official_cached_rate(self):
         CurrencyRate.objects.create(
             code="USD", name="Доллар США", scale=1, official_rate="3.2789",
@@ -773,6 +811,77 @@ class AgentFlowTests(TestCase):
         self.assertIsNone(reply["draft"])
         self.assertEqual(ChatSession.objects.get(pk=self.session.pk).pending, previous)
 
+    def test_payment_howto_answers_with_guide_without_contact_lookup(self):
+        reply = self._say("мне нужно произвести платеж, как это сделать")
+
+        self.assertIn("Новый платёж", reply["reply"])
+        self.assertNotIn("Контакт не найден", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"], [])
+        self.assertIsNone(reply.get("contact_form"))
+        self.assertIn("Подготовь перевод", reply["suggestions"])
+
+    def test_transfer_to_ip_howto_answers_with_guide(self):
+        reply = self._say("объясни мне как перевести на ип")
+
+        self.assertIn("Новый платёж", reply["reply"])
+        self.assertIn("ИП", reply["reply"])
+        self.assertNotIn("Контакт не найден", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"], [])
+
+    def test_howto_after_failed_contact_does_not_replay_old_error(self):
+        failed = self._say("переведи 100 незнакомцу за товар")
+        self.assertIn("Контакт не найден", failed["reply"])
+
+        reply = self._say("объясни мне как перевести на ип")
+        self.assertNotIn("Контакт не найден", reply["reply"])
+
+        explanation = self._say("объясни")
+        self.assertNotIn("Контакт не найден", explanation["reply"])
+        self.assertIn("Новый платёж", explanation["reply"])
+
+    def test_concrete_payment_command_is_not_treated_as_guide(self):
+        reply = self._say("переведи 100 BYN ООО Альфа за канцтовары")
+
+        self.assertIsNotNone(reply["draft"], reply["reply"])
+        self.assertIn("подтверд", reply["reply"].lower())
+
+    def test_banking_scheme_question_returns_scheme_answer(self):
+        reply = self._say("как проходит платёж")
+
+        self.assertIn("схеме", reply["reply"])
+        self.assertIn("Подтвердить", reply["reply"])
+        self.assertIsNone(reply["draft"])
+
+    def test_paraphrased_payment_howto_uses_general_guide_route(self):
+        reply = self._say("подскажите, как мне сделать платёж?")
+
+        self.assertIn("Новый платёж", reply["reply"])
+        self.assertNotIn("Контакт не найден", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"], [])
+
+    def test_paraphrased_scheme_question_returns_scheme_answer(self):
+        reply = self._say("объясни, из каких этапов состоит перевод")
+
+        self.assertIn("схеме", reply["reply"])
+        self.assertIsNone(reply["draft"])
+
+    def test_planner_guide_describes_reference_intents(self):
+        guide = knowledge.planner_guide()
+        for intent in ("TRANSFER_GUIDE", "BANK_FAQ", "UNP", "BIC", "SAFETY", "BANKING_GUIDE"):
+            with self.subTest(intent=intent):
+                self.assertIn(intent, guide)
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_planner_accepts_guide_intent(self):
+        model_plan = dict.fromkeys(llm.SCHEMA["required"])
+        model_plan.update(intent="TRANSFER_GUIDE", uses_previous_counterparty=False)
+        with patch("agent.llm._chat", return_value=json.dumps(model_plan)):
+            plan = llm.plan("объясни порядок перевода", {}, "")
+        self.assertEqual(plan["intent"], "TRANSFER_GUIDE")
+
     @override_settings(LLM_PROVIDER="llama.cpp")
     def test_general_question_stays_out_of_scope_without_replacing_payment_context(self):
         self._say("Подготовь перевод ООО Альфа")
@@ -819,6 +928,20 @@ class AgentFlowTests(TestCase):
         self.assertIn("комиссия", fee["reply"].lower())
         self.assertIn("не начисляется", fee["reply"])
         self.assertIsNone(fee["draft"])
+
+    def test_broad_financial_topics_are_not_treated_as_counterparties(self):
+        for text, topic in (
+            ("Как оплатить налоги?", "налоги"),
+            ("Дай мне кредит 10000 рублей", "кредиты"),
+        ):
+            with self.subTest(text=text):
+                reply = self._say(text)
+                self.assertTrue(reply["clarification"], reply["reply"])
+                self.assertIn("Уточните", reply["reply"])
+                self.assertIn(topic, reply["reply"])
+                self.assertIsNone(reply["draft"])
+                self.assertIsNone(reply.get("contact_form"))
+                self.assertEqual(reply["steps"], [])
 
     def test_ambiguous_banking_question_gets_a_leading_prompt(self):
         reply = self._say("расскажи про налоги")

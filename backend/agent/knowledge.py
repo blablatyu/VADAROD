@@ -98,7 +98,11 @@ def answer(intent):
 
 
 def planner_guide():
-    return "\n".join(
-        f"{intent}. Источник: {article['source']}. {article['instructions']}"
-        for intent, article in _articles().items() if "answer" not in article
-    )
+    """Описание всех интентов, включая справочные статьи с готовым ответом."""
+    lines = []
+    for intent, article in _articles().items():
+        line = f"{intent}. Источник: {article['source']}. {article['instructions']}"
+        if "answer" in article:
+            line += " Примеры: " + "; ".join(article["questions"][:3]) + "."
+        lines.append(line)
+    return "\n".join(lines)

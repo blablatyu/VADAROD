@@ -1494,6 +1494,10 @@ def _dispatch(session, intent, text=""):
         return handle_limits(session, steps)
     if kind == "FEES":
         return handle_fees(session, steps)
+    if kind == "TRANSFER_GUIDE":
+        return _transfer_guide(session)
+    if kind in {"BANK_FAQ", "UNP", "BIC", "SAFETY", "BANKING_GUIDE"}:
+        return _guide_reply(session, kind)
     if kind == "TRANSACTIONS":
         return handle_transactions(session, intent, steps)
     if kind == "SUMMARY":
@@ -1655,9 +1659,141 @@ def process_message(session: ChatSession, text: str):
     return result
 
 
-def _transfer_guide():
+def _remember_explanation(session, result):
+    """Справочный ответ становится последним объяснением, а не старая ошибка."""
+    session.last_explanation = result["reply"]
+    memory = dict(session.memory or {})
+    memory.pop("explanation_payment_id", None)
+    session.memory = memory
+    session.save(update_fields=["last_explanation", "memory"])
+
+
+def _transfer_guide(session=None):
     result = _reply(knowledge.answer("TRANSFER_GUIDE"))
     result["suggestions"] = ["Подготовь перевод", "Покажи контакты"]
+    if session is not None:
+        _remember_explanation(session, result)
+    return result
+
+
+# Справочный вопрос объясняет порядок или реквизиты, но не запускает платёж.
+_GUIDE_QUESTION_RE = re.compile(
+    r"(?:^|[\s,.;:!?])(?:как|каким\s+образом|что\s+такое|что\s+значит|"
+    r"объясни(?:те)?|расскажи(?:те)?|подскажи(?:те)?|"
+    r"где\s+(?:посмотреть|найти|указан\w*)|можно\s+ли)\b",
+    re.IGNORECASE,
+)
+_GUIDE_DATA_INTENTS = {
+    "BALANCE", "RATES", "TRANSACTIONS", "SUMMARY", "FORECAST",
+    "PAYMENT_STATUS", "WHY_REJECTED", "LIMITS", "FEES",
+}
+_GUIDE_HINTS = (
+    (re.compile(r"\b(?:iban|и[бб]ан)\b"), "BANK_FAQ"),
+    (re.compile(r"\bунп\b"), "UNP"),
+    (re.compile(r"\b(?:бик|bic)\b"), "BIC"),
+    (re.compile(r"безопас|реальн\w*\s+деньг|мошенник|доверя"), "SAFETY"),
+    (re.compile(r"комисси|тариф|сколько\s+стоит|стоимость"), "FEES"),
+    (re.compile(r"лимит|максимальн|сколько\s+можно"), "LIMITS"),
+)
+_SCHEME_RE = re.compile(r"схем|этап|как\s+(?:это\s+)?(?:работает|устроен|проходит)|из\s+чего\s+состоит")
+_SCHEME_TOPIC_RE = re.compile(r"платеж|перевод|перечисл|операц|сч[её]т|банк")
+_GUIDE_PAYMENT_RE = re.compile(r"перевест|перевод|перечисл|платеж|оплат|заплат|отправ\w*\s+деньг|сч[её]т")
+_GUIDE_SUGGESTIONS = {
+    "TRANSFER_GUIDE": ["Подготовь перевод", "Покажи контакты"],
+    "BANK_FAQ": ["Подготовь перевод", "Покажи контакты"],
+    "UNP": ["Подготовь перевод", "Покажи контакты"],
+    "BIC": ["Подготовь перевод", "Покажи контакты"],
+    "SAFETY": ["Что ты умеешь?", "Подготовь перевод"],
+    "BANKING_GUIDE": ["Подготовь перевод", "Как подтвердить платёж?"],
+}
+
+# Широкие финансовые темы не входят в демо. Их нельзя превращать в получателя платежа.
+_SCOPE_TOPICS = (
+    (re.compile(r"\bналог\w*"), "налоги"),
+    (re.compile(r"\b(?:кредит\w*|ипотек\w*|займ\w*|заем\w*|овердрафт\w*)"), "кредиты"),
+    (re.compile(r"\b(?:эквайринг\w*|вклад\w*|депозит\w*|страхов\w*|инвестиц\w*)"), "этот финансовый продукт"),
+)
+_SCOPE_DATA_INTENTS = {
+    "BALANCE", "RATES", "TRANSACTIONS", "SUMMARY", "FORECAST",
+    "PAYMENT_STATUS", "WHY_REJECTED", "EXPLAIN", "LIST_PAYMENTS",
+}
+_SCOPE_TOPIC_WORDS = {
+    "налог", "налоги", "налогов", "налогам", "налогах", "налогом",
+    "кредит", "кредиты", "кредита", "кредитов", "кредитам", "кредитах",
+    "ипотека", "ипотеку", "ипотеки", "займ", "займа", "займы", "заем", "заема",
+    "эквайринг", "вклад", "вклады", "вклада", "депозит", "депозиты",
+    "страховка", "страховку", "инвестиции", "инвестиций",
+}
+_SCOPE_REQUEST_RE = re.compile(
+    r"\b(?:как|где|когда|можно|подскаж\w*|объясн\w*|расскаж\w*|помог\w*|"
+    r"нужн\w*|хочу|хотел\w*|дай(?:те)?|оформ\w*|получ\w*|откр\w*|покаж\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _topic_only(query):
+    words = parser._norm(query or "").split()
+    return bool(words) and all(
+        word in _SCOPE_TOPIC_WORDS or word in parser.STOPWORDS for word in words
+    )
+
+
+def _scope_topic_reply(normalized, rules):
+    """Налоги и кредиты — вне демо; не ищем их как получателя платежа."""
+    if rules["intent"] in _SCOPE_DATA_INTENTS:
+        return None
+    query = rules.get("counterparty_query")
+    if query and not _topic_only(query):
+        return None
+    topic = next((label for pattern, label in _SCOPE_TOPICS if pattern.search(normalized)), None)
+    if not topic:
+        return None
+    if not (_topic_only(query) or _SCOPE_REQUEST_RE.search(normalized)):
+        return None
+    result = _reply(
+        f"Тема «{topic}» в демо не раскрывается. Уточните задачу: могу показать остатки, "
+        "операции или подготовить платёж.",
+        clarification=True,
+    )
+    result["suggestions"] = ["Сколько денег на счетах?", "Покажи последние операции", "Подготовь перевод"]
+    return result
+
+
+def _guide_intent(normalized, rules):
+    """Возвращает справочный интент для вопроса о порядке, а не для команды."""
+    if rules["intent"] in _GUIDE_DATA_INTENTS:
+        return None
+    if not _GUIDE_QUESTION_RE.search(normalized) or not _BANKING_TERMS.search(normalized):
+        return None
+    if re.search(r"как\s+(?:ты\s+)?(?:посчитал|получил|узнал)", normalized):
+        return None
+    # Конкретный получатель или реквизиты означают команду, даже если есть «как».
+    if (
+        rules["counterparty_id"] or rules.get("recipient_iban") or rules.get("account_iban")
+        or parser.NAME_RE.search(normalized) or parser.IBAN_RE.search(normalized)
+        or parser.PHONE_RE.search(normalized) or parser.CP_ID_RE.search(normalized)
+    ):
+        return None
+    for pattern, intent in _GUIDE_HINTS:
+        if pattern.search(normalized):
+            return intent
+    if _SCHEME_RE.search(normalized) and _SCHEME_TOPIC_RE.search(normalized):
+        return "BANKING_GUIDE"
+    if _GUIDE_PAYMENT_RE.search(normalized):
+        return "TRANSFER_GUIDE"
+    return None
+
+
+def _guide_reply(session, kind):
+    if kind == "TRANSFER_GUIDE":
+        return _transfer_guide(session)
+    if kind == "FEES":
+        return handle_fees(session, [])
+    if kind == "LIMITS":
+        return handle_limits(session, [])
+    result = _reply(knowledge.answer(kind))
+    result["suggestions"] = list(_GUIDE_SUGGESTIONS.get(kind, ["Подготовь перевод"]))
+    _remember_explanation(session, result)
     return result
 
 
@@ -1668,7 +1804,7 @@ _BANKING_TERMS = re.compile(
     r"баланс\w*|остат\w*|сч[её]т\w*|счет\w*|деньг\w*|денег\w*|средств\w*|рубл\w*|"
     r"транзакц\w*|операц\w*|расход\w*|поступлен\w*|доход\w*|списан\w*|зачислен\w*|выписк\w*|"
     r"курс\w*|котиров\w*|валют\w*|доллар\w*|евро|юан\w*|фунт\w*|злот\w*|рупи\w*|"
-    r"byn|usd|eur|ип|ооо|оао|зао|пао|руп|одо|унп|iban|бик|"
+    r"byn|usd|eur|ип|ооо|оао|зао|пао|руп|одо|унп|iban|и[бб]ан|бик|"
     r"лимит\w*|комисси\w*|тариф\w*|налог\w*|зарплат\w*|аванс\w*|возврат\w*|долг\w*|"
     r"кредит\w*|овердрафт\w*|карт(?:а|ы|е|у|ой|ам|ами|ах)\b|эквайринг\w*|касс\w*|"
     r"наличн\w*|банкомат\w*|безопас\w*|мошенник\w*|подтвержд\w*|отмен\w*|"
@@ -1763,11 +1899,11 @@ def _process_message(session: ChatSession, text: str):
         return _reply(knowledge.answer("SAFETY"))
     faq = knowledge.match(text)
     if faq and faq != "TRANSFER_GUIDE" and knowledge.has_answer(faq):
+        if faq in {"BANK_FAQ", "UNP", "BIC", "SAFETY", "BANKING_GUIDE"}:
+            return _guide_reply(session, faq)
         return _reply(knowledge.answer(faq))
-    if faq == "TRANSFER_GUIDE" or re.match(r"^(?:(?:подскажи(?:те)?|скажи(?:те)?|объясни(?:те)?)[, ]+)?(?:как|где|каким образом)\b", normalized) and re.search(
-        r"перевест|перевод|перечисл|отправить деньги|платеж", normalized
-    ):
-        return _transfer_guide()
+    if faq == "TRANSFER_GUIDE":
+        return _transfer_guide(session)
     if re.fullmatch(r"(?:(?:привет|здравствуй(?:те)?|добрый день)[, !.]+)?(?:как дела|как ты|как настроение)", normalized):
         return _reply(choice((
             "Привет! Всё хорошо. Давай вернёмся к работе. С чего начнём?",
@@ -1809,6 +1945,12 @@ def _process_message(session: ChatSession, text: str):
     rules = parser.parse(text)
     if faq:
         rules["intent"] = faq
+    scope = _scope_topic_reply(normalized, rules)
+    if scope:
+        return scope
+    guide = _guide_intent(normalized, rules)
+    if guide:
+        return _guide_reply(session, guide)
     intent = rules
     recent = session.memory.get("turns", [])[-8:]
     report_heading = re.search(r"\b(?:отчет|список|сводк\w*)\b", normalized)
