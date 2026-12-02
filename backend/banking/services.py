@@ -51,15 +51,20 @@ def get_balance(client_id, iban):
     }
 
 
-def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=None, direction=None):
+def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=None, direction=None,
+                      transaction_id=None, exact_counterparty=False):
     get_client(client_id)
+    if settings.MOCK_BANK_READ_MODE == "error":
+        raise ApiError("BANK_READ_UNAVAILABLE", "Демо-банк временно не может открыть историю.", 500)
     qs = BankTransaction.objects.filter(client_id=client_id)
+    if transaction_id is not None:
+        qs = qs.filter(pk=transaction_id)
     if date_from:
         qs = qs.filter(date__gte=date_from)
     if date_to:
         qs = qs.filter(date__lte=date_to)
     if query:
-        qs = qs.filter(counterparty_name__icontains=query)
+        qs = qs.filter(counterparty_name=query) if exact_counterparty else qs.filter(counterparty_name__icontains=query)
     if direction:
         qs = qs.filter(direction=direction)
     return [
@@ -154,6 +159,8 @@ def search_counterparties(client_id, query="", linked_only=False):
         qs = exact or [c for c in candidates if name and name in _contact_name(c.name)]
         if not qs and len(name) >= 4 and name[-1] in "еуы":
             qs = [c for c in candidates if _contact_name(c.name) == name[:-1] + "а"]
+        if not qs and len(name) >= 5 and name.endswith("ой"):
+            qs = [c for c in candidates if _contact_name(c.name) == name[:-2] + "а"]
     else:
         qs = list(qs)
     return [

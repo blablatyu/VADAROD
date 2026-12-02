@@ -22,3 +22,14 @@ class ChatSession(models.Model):
     last_explanation = models.TextField(blank=True, default="")
     memory = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class AgentToolEvent(models.Model):
+    session = models.ForeignKey(ChatSession, null=True, on_delete=models.SET_NULL, related_name="tool_events")
+    created_at = models.DateTimeField(auto_now_add=True)
+    request_id = models.CharField(max_length=32, unique=True)
+    tool = models.CharField(max_length=40)
+    http_status = models.PositiveSmallIntegerField()
+    error_code = models.CharField(max_length=60, blank=True)
+    payment_id = models.CharField(max_length=40, blank=True)
+    outcome = models.JSONField(default=dict)

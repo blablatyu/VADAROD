@@ -260,9 +260,11 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
       if (receipt && receipt.size > 2 * 1024 * 1024) throw new ApiError("INVALID_RECEIPT", "Выберите файл чека до 2 МБ.");
       const res = receipt ? await api.receipt(clientId, receipt, sessionId) : await api.chat(clientId, message, sessionId);
       setSessionId(res.session.session_id);
-      setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: res.reply }]);
+      const cancelled = res.reply.draft?.status === "CANCELLED" ? res.reply.draft : null;
+      if (cancelled) updateDraft(cancelled);
+      setMessages((m) => [...m, { id: nextId.current++, role: "assistant", reply: cancelled ? { ...res.reply, draft: null } : res.reply }]);
       replyText = res.reply.reply;
-      if (res.reply.draft) onPaymentChanged();
+      if (res.reply.draft && !cancelled) onPaymentChanged();
     } catch (err) {
       if (err instanceof ApiError && err.code === "SESSION_NOT_FOUND") setSessionId(undefined);
       const text = err instanceof ApiError ? err.message : "Не удалось получить ответ сервера.";

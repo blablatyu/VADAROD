@@ -12,10 +12,10 @@ from django.db import transaction
 from banking.services import create_demo_contact
 
 from common.http import ApiError, money
-from payments.services import parse_amount
+from payments.services import cancel_payment, parse_amount
 
 from . import knowledge, llm, parser
-from .models import ChatSession
+from .models import AgentToolEvent, ChatSession
 from .tools import run_tool
 
 SUGGESTIONS = [
@@ -101,8 +101,11 @@ def _transaction_query(intent):
 
 
 def handle_transactions(session, intent, steps):
+    session.memory.pop("last_transaction_id", None)
     query = _transaction_query(intent)
     args = {"client_id": session.client_id, "days": intent["days"] or (30 if query else 7)}
+    if intent.get("latest_only"):
+        args["limit"] = 1
     if query:
         cps, err, _ = _find_cp(session, intent, steps)
         if err:
@@ -111,6 +114,7 @@ def handle_transactions(session, intent, steps):
             names = ", ".join(cp["name"] for cp in cps)
             return _reply(f"Уточните контрагента: {names}.", steps, clarification=True)
         args["query"] = cps[0]["name"] if cps else query
+        args["exact_counterparty"] = bool(cps)
     step = run_tool("get_transactions", args, "Ищу операции в истории")
     steps.append(step)
     if not _ok(step):
@@ -118,6 +122,8 @@ def handle_transactions(session, intent, steps):
     txs = step["result"]["transactions"]
     if not txs:
         return _reply("Операции не найдены. Уточните контрагента или расширьте период поиска.", steps, clarification=True)
+    if len(txs) == 1:
+        session.memory["last_transaction_id"] = txs[0]["id"]
     lines = [
         f"• {t['date']} · {t['counterparty']} · {t['amount']} {settings.DEMO_CURRENCY}. "
         f"Назначение: {t['purpose'] or 'отсутствует в данных'}."
@@ -156,36 +162,64 @@ def handle_summary(session, intent, steps):
 
 def handle_repeat(session, intent, steps):
     query = _transaction_query(intent)
-    if not query and session.last_counterparty_id and intent["uses_previous_counterparty"]:
+    selected_id = intent.get("transaction_id")
+    if not query and not selected_id:
+        selected_id = session.memory.get("last_transaction_id")
+    if not query and not selected_id and session.last_counterparty_id and intent["uses_previous_counterparty"]:
         query = session.last_counterparty_id
-    if not query:
-        return _reply("Чью последнюю оплату повторить? Укажите контрагента.", steps, clarification=True)
-    cps, err, _ = _find_cp(session, {**intent, "counterparty_query": query}, steps)
-    if err:
-        return _reply(f"Не удалось проверить получателя. Повторите запрос позже. {err}", steps, error=err)
-    if not cps or len(cps) != 1:
-        return _reply("Уточните название или УНП получателя для повторного платежа.", steps, clarification=True)
-    cp = cps[0]
-    step = run_tool("get_transactions", {
-        "client_id": session.client_id, "query": cp["name"], "direction": "OUT", "limit": 1,
-    }, "Ищу последнюю исходящую операцию получателю")
+    if not (query or selected_id):
+        return _reply("Какой платёж повторить? Найдите его в истории или укажите контрагента.", steps, clarification=True)
+    args = {"client_id": session.client_id, "direction": "OUT", "limit": 1}
+    cp = None
+    if selected_id:
+        args["transaction_id"] = selected_id
+    else:
+        cps, err, _ = _find_cp(session, {**intent, "counterparty_query": query}, steps)
+        if err:
+            return _reply(f"Не удалось проверить получателя. Повторите запрос позже. {err}", steps, error=err)
+        if not cps or len(cps) != 1:
+            return _reply("Уточните название или УНП получателя для повторного платежа.", steps, clarification=True)
+        cp = cps[0]
+        args.update(query=cp["name"], exact_counterparty=True)
+    title = "Проверяю выбранную исходящую операцию" if selected_id else "Ищу последнюю исходящую операцию получателю"
+    step = run_tool("get_transactions", args, title)
     steps.append(step)
     if not _ok(step):
         return _reply(f"История недоступна. Повторите запрос позже. {step['error']}", steps)
     transactions = step["result"]["transactions"]
-    if not transactions or parser._norm(transactions[0]["counterparty"]) != parser._norm(cp["name"]):
+    if not transactions:
+        intent.pop("transaction_id", None)
+        if selected_id:
+            session.memory.pop("last_transaction_id", None)
         return _reply("Нет подходящей исходящей операции. Уточните получателя или задайте сумму для нового платежа.", steps, clarification=True)
     previous = transactions[0]
+    if cp is None:
+        historical_name = previous["counterparty"]
+        cps, err, _ = _find_cp(session, {
+            **intent, "counterparty_id": None, "counterparty_query": historical_name,
+            "uses_previous_counterparty": False,
+        }, steps)
+        if err:
+            return _reply(f"Не удалось проверить получателя из истории. {err}", steps, error=err)
+        exact = [entry for entry in cps or [] if parser._norm(entry["name"]) == parser._norm(historical_name)]
+        if len(exact) != 1:
+            return _reply("Получатель из истории не совпал с одной записью справочника. Проверьте реквизиты и начните новый платёж.", steps)
+        cp = exact[0]
+    intent["transaction_id"] = previous["id"]
     purpose = intent["purpose"] or previous["purpose"]
     if not purpose:
+        intent["_awaiting"] = "purpose"
         return _reply(
             f"Найдена операция от {previous['date']} на {previous['amount']} {settings.DEMO_CURRENCY}. "
             "В истории отсутствует назначение. Уточните его, например: «за канцтовары».",
             steps, clarification=True,
         )
-    result = handle_prepare(session, {
+    prepare_intent = {
         **intent, "counterparty_id": cp["id"], "amount": intent["amount"] or previous["amount"], "purpose": purpose,
-    }, steps, counterparty=cp)
+    }
+    result = handle_prepare(session, prepare_intent, steps, counterparty=cp)
+    if result["clarification"]:
+        intent.update(prepare_intent)
     result["reply"] = f"Операция из истории от {previous['date']} на {previous['amount']} {settings.DEMO_CURRENCY}.\n\n" + result["reply"]
     return result
 
@@ -408,7 +442,9 @@ def handle_prepare(session, intent, steps, counterparty=None):
     draft = p["result"]["draft"]
     session.last_payment_id = draft["id"]
     session.last_counterparty_id = cp["id"]
-    session.save(update_fields=["last_payment_id", "last_counterparty_id"])
+    session.last_error_code = ""
+    session.last_error_message = ""
+    session.save(update_fields=["last_payment_id", "last_counterparty_id", "last_error_code", "last_error_message"])
     warnings = [c["message"] for c in draft.get("checks", []) if c["level"] == "warn"]
     text = (
         f"Черновик платежа {draft['id']} готов, но не отправлен в банк.\n"
@@ -444,7 +480,19 @@ def handle_why(session, intent, steps):
         return handle_status(session, intent, steps)
     if session.last_error_message:
         return _reply(f"Последняя причина отказа: {session.last_error_message}", steps, error=session.last_error_code)
+    if session.last_payment_id:
+        return handle_status(session, intent, steps)
     return _reply("Не нашёл отказа в текущем диалоге. Укажите номер платежа (pay_…).", steps, clarification=True)
+
+
+def handle_explain(session, steps):
+    if not session.last_explanation:
+        return _reply("Сначала задайте банковский вопрос, чтобы я мог объяснить, откуда взял ответ.")
+    payment_id = session.memory.get("explanation_payment_id")
+    if not payment_id:
+        return _reply(session.last_explanation)
+    status = handle_status(session, {"payment_id": payment_id}, steps)
+    return _reply(f"Что было известно при предыдущем ответе\n\n{session.last_explanation}\n\nТекущие данные\n{status['reply']}", steps)
 
 
 def _dispatch(session, intent):
@@ -498,9 +546,7 @@ def _dispatch(session, intent):
     if kind == "WHY_REJECTED":
         return handle_why(session, intent, steps)
     if kind == "EXPLAIN":
-        if session.last_explanation:
-            return _reply(session.last_explanation)
-        return _reply("Сначала задайте банковский вопрос, чтобы я мог объяснить, откуда взял ответ.")
+        return handle_explain(session, steps)
     return _reply("Не понял запрос.", clarification=True)
 
 
@@ -551,7 +597,13 @@ def _save_context(session, intent, result, keep_pending=False):
     kind = intent["intent"]
     if not keep_pending:
         session.pending = intent if kind in _CONTEXT_INTENTS and result["clarification"] else {}
-    if kind in _CONTEXT_INTENTS or kind in {"BALANCE", "PAYMENT_STATUS", "SUMMARY"}:
+    if kind in _CONTEXT_INTENTS or kind in {"BALANCE", "PAYMENT_STATUS", "SUMMARY", "CONTACTS"}:
+        session.memory.pop("explanation_payment_id", None)
+        payment = result["draft"]
+        if kind == "PAYMENT_STATUS" and result["steps"] and _ok(result["steps"][-1]):
+            payment = result["steps"][-1]["result"]["payment"]
+        if payment:
+            session.memory["explanation_payment_id"] = payment["id"]
         summaries = [step["title"] + (f" — {step['error']}" if step["error"] else "") for step in result["steps"]]
         prefix = "Шаги: " + " → ".join(summaries) + ".\n\n" if summaries else ""
         session.last_explanation = prefix + result["reply"]
@@ -560,8 +612,27 @@ def _save_context(session, intent, result, keep_pending=False):
     session.save(update_fields=["pending", "last_explanation", "memory"])
 
 
+def _record_steps(session, result):
+    events = []
+    for step in result["steps"]:
+        data = step["result"] or {}
+        payment = data.get("payment") or data.get("draft") or {}
+        outcome = {key: len(data[key]) for key in ("accounts", "transactions", "counterparties", "checks") if key in data}
+        if "valid" in data:
+            outcome["valid"] = data["valid"]
+        if payment:
+            outcome["payment_status"] = payment["status"]
+        events.append(AgentToolEvent(
+            session=session, request_id=step["request_id"], tool=step["tool"],
+            http_status=step["http_status"], error_code=step["error_code"] or "",
+            payment_id=payment.get("id", ""), outcome=outcome,
+        ))
+    AgentToolEvent.objects.bulk_create(events)
+
+
 def process_message(session: ChatSession, text: str):
     result = _process_message(session, text)
+    _record_steps(session, result)
     turns = session.memory.get("turns", [])
     session.memory["turns"] = [*turns, {"user": text[:1000], "assistant": result["reply"][:1200]}][-40:]
     session.save(update_fields=["memory"])
@@ -665,10 +736,17 @@ def _process_message(session: ChatSession, text: str):
     if normalized in {"подтвердить", "подтвердить платеж", "подтверждаю", "отправляй"}:
         return _reply("Проверьте получателя и сумму и нажмите «Подтвердить» в карточке черновика.")
     if normalized in {"да", "нет", "отмена", "отмени"} and (session.pending or session.last_payment_id):
-        if normalized in {"нет", "отмена", "отмени"} and session.pending:
-            session.pending = {}
-            session.save(update_fields=["pending"])
-            return _reply("Прекратил подготовку запроса.")
+        if normalized != "да":
+            if session.pending:
+                session.pending = {}
+                session.save(update_fields=["pending"])
+                return _reply("Прекратил подготовку запроса.")
+            if session.memory.get("explanation_payment_id") == session.last_payment_id:
+                try:
+                    payment = cancel_payment(session.last_payment_id, session.client_id)
+                except ApiError as exc:
+                    return _reply(exc.message, error=exc.code)
+                return _reply("Черновик отменён. Списания не было.", draft=payment)
         return _reply("Для подтверждения или отмены воспользуйтесь кнопками в карточке черновика.")
 
     pending = session.pending
@@ -692,7 +770,7 @@ def _process_message(session: ChatSession, text: str):
         faq or summary_requested or period_follow_up or _BANKING_TERMS.search(normalized)
         or rules["counterparty_id"] or rules.get("recipient_iban") or rules["payment_id"]
         or re.fullmatch(r"почему (?:ты )?так решил|как (?:ты )?посчитал", normalized)
-        or re.fullmatch(r"(?:покажи|найди|оцени)(?: мне)? (?:операции|историю|прогноз)(?: за .+)?", normalized)
+        or re.fullmatch(r"(?:покажи|найди|оцени)(?: мне)? (?:(?:последн\w*|крайн\w*) )?(?:операци\w*(?: .+)?|(?:историю|прогноз)(?: за .+)?)", normalized)
         or rules["intent"] == "HELP" and re.fullmatch(r"что (?:ты )?(?:умеешь|можешь)|справка|помощь", normalized)
         or rules["intent"] == "PREPARE_PAYMENT" and rules["amount"] is not None
     )
@@ -701,8 +779,9 @@ def _process_message(session: ChatSession, text: str):
     )
     if not (explicit_bank_request or small_talk or pending_detail):
         return _reply(OUT_OF_SCOPE_TEXT)
-    known_local_workflow = settings.LLM_PROVIDER == "llama.cpp" and (
-        rules["intent"] != "UNKNOWN" or summary_requested or period_follow_up
+    known_local_workflow = rules["intent"] in {"REPEAT_PAYMENT", "EXPLAIN", "WHY_REJECTED"} or (
+        settings.LLM_PROVIDER == "llama.cpp"
+        and (rules["intent"] != "UNKNOWN" or summary_requested or period_follow_up)
     )
     named_transfer = rules["intent"] == "PREPARE_PAYMENT" and bool(_transaction_query(rules)) and _BANKING_TERMS.search(normalized)
     if llm.configured() and explicit_bank_request and not (faq or named_transfer or known_local_workflow or pending_detail):
@@ -745,7 +824,9 @@ def process_receipt(session, fields):
     step = run_tool("get_counterparties", {"client_id": session.client_id, "query": query, "linked_only": True}, "Сверяю получателя из чека")
     steps.append(step)
     if not _ok(step):
-        return _reply(f"Не удалось проверить получателя из чека. {step['error']}", steps)
+        result = _reply(f"Не удалось проверить получателя из чека. {step['error']}", steps)
+        _record_steps(session, result)
+        return result
     candidates = [
         cp for cp in step["result"]["counterparties"]
         if parser._norm(query) in {parser._norm(cp["name"]), cp["id"].lower(), cp["unp"]}
@@ -757,6 +838,7 @@ def process_receipt(session, fields):
         intent["counterparty_id"] = candidates[0]["id"]
         result = handle_prepare(session, intent, steps, counterparty=candidates[0])
     _save_context(session, intent, result)
+    _record_steps(session, result)
     if result["draft"]:
         result["reply"] = "Подготовил черновик по чеку. Сверьте сумму, получателя и назначение.\n\n" + result["reply"]
     return result

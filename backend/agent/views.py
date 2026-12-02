@@ -75,6 +75,15 @@ def session_detail(request, session_id):
 
 
 @api(["GET"])
+def session_trace(request, session_id):
+    session = _get_session(session_id, query_int(request, "client_id"))
+    events = session.tool_events.order_by("-id").values(
+        "created_at", "request_id", "tool", "http_status", "error_code", "payment_id", "outcome",
+    )[:100]
+    return ok({"events": list(reversed(events)), "simulated": True})
+
+
+@api(["GET"])
 def speech_status(request):
     return ok(speech.status())
 
