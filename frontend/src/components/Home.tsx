@@ -9,7 +9,6 @@ type Props = {
   onOpenAssistant: (prompt?: string) => void;
   onOpenHistory: () => void;
   assistantEnabled: boolean;
-  onOpenAssistantSettings: () => void;
 };
 
 const groupDigits = new Intl.NumberFormat("ru-BY");
@@ -56,7 +55,7 @@ export function TransactionList({ transactions }: { transactions: BankTransactio
 }
 
 export function Home({
-  accounts, transactions, error, onOpenAssistant, onOpenHistory, assistantEnabled, onOpenAssistantSettings,
+  accounts, transactions, error, onOpenAssistant, onOpenHistory, assistantEnabled,
 }: Props) {
   const [hidden, setHidden] = useState(false);
   const known = accounts?.filter((account) => account.balance !== null) ?? [];
@@ -91,11 +90,11 @@ export function Home({
             <small>{assistantEnabled ? "Через помощника" : "Включите помощника"}</small>
           </span>
         </button>
-        <button type="button" onClick={onOpenAssistantSettings}>
-          <span className="quick-action-icon"><Icon name="settings" /></span>
+        <button type="button" onClick={() => onOpenAssistant()}>
+          <span className="quick-action-icon"><Icon name="sparkle" /></span>
           <span className="quick-action-text">
-            <strong>Настройка ИИ</strong>
-            <small>{assistantEnabled ? "ИИ включён" : "ИИ выключен"}</small>
+            <strong>ИИ-помощник</strong>
+            <small>{assistantEnabled ? "Открыть чат" : "Выключен · обычный банк"}</small>
           </span>
         </button>
       </div>
