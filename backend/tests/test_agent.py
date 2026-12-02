@@ -133,10 +133,37 @@ class ParserTests(SimpleTestCase):
                 self.assertEqual(intent["amount"], "50")
                 self.assertEqual(intent["currency"], code)
 
+    def test_past_tense_payment_questions_are_history(self):
+        for text in (
+            "Что я оплатил вчера?",
+            "Сколько я заплатил за аренду?",
+            "Куда ушли деньги?",
+            "Что за операция 17 ноября?",
+            "Сколько я платил за свет?",
+            "Кому я переводил деньги в октябре?",
+            "Почему списали деньги?",
+            "Куда делись деньги?",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parser.parse(text)["intent"], "TRANSACTIONS")
+
+    def test_reminder_is_not_turned_into_a_payment(self):
+        self.assertEqual(parser.parse("Напомни оплатить аренду завтра")["intent"], "CALENDAR_UNSUPPORTED")
+
+    def test_limits_fees_and_payment_status_are_recognised(self):
+        self.assertEqual(parser.parse("Какой у меня лимит на перевод?")["intent"], "LIMITS")
+        self.assertEqual(parser.parse("Есть ли комиссия за перевод?")["intent"], "FEES")
+        self.assertEqual(parser.parse("Что с платежом?")["intent"], "PAYMENT_STATUS")
+        self.assertEqual(parser.parse("Платёж прошёл?")["intent"], "PAYMENT_STATUS")
+
+    def test_misspelled_banking_word_does_not_break_intent(self):
+        self.assertEqual(parser.parse("Какой у меня балнс?")["intent"], "BALANCE")
+
     def test_rates_intent_is_recognised(self):
         for text in ("какой курс доллара", "покажи курсы валют", "котировки НБРБ"):
             with self.subTest(text=text):
                 self.assertEqual(parser.parse(text)["intent"], "RATES")
+        self.assertEqual(parser.parse("Сколько стоит доллар?")["intent"], "RATES")
         self.assertEqual(parser.parse("переведи 50 долларов альфе")["intent"], "PREPARE_PAYMENT")
 
 
@@ -728,7 +755,7 @@ class AgentFlowTests(TestCase):
         previous = ChatSession.objects.get(pk=self.session.pk).pending
         with patch("agent.llm.plan") as model:
             for question in ("Почему небо синее?", "Какая погода?", "Расскажи анекдот про банк", "Расскажи историю космоса"):
-                self.assertIn("банковские вопросы", self._say(question)["reply"])
+                self.assertIn("вне моей роли", self._say(question)["reply"])
             model.assert_not_called()
         self.assertEqual(ChatSession.objects.get(pk=self.session.pk).pending, previous)
 
@@ -737,8 +764,69 @@ class AgentFlowTests(TestCase):
         with patch("agent.llm.plan") as model:
             reply = self._say("Как перевести слово money?")
         model.assert_not_called()
-        self.assertIn("банковские вопросы", reply["reply"])
+        self.assertIn("вне моей роли", reply["reply"])
         self.assertIsNone(reply["draft"])
+
+    def test_banking_questions_are_answered_instead_of_out_of_scope(self):
+        rent = self._say("Сколько я заплатил за аренду?")
+        self.assertNotIn("вне моей роли", rent["reply"])
+        self.assertEqual(rent["steps"][0]["tool"], "get_transactions")
+        self.assertNotIn("Поступления", rent["reply"])
+
+        summary = self._say("Сколько я потратил за месяц?")
+        self.assertNotIn("вне моей роли", summary["reply"])
+        self.assertIn("Поступления", summary["reply"])
+
+        history = self._say("Что за операция 17 ноября?")
+        self.assertNotIn("вне моей роли", history["reply"])
+        self.assertEqual(history["steps"][0]["tool"], "get_transactions")
+
+        spending = self._say("Почему списали деньги?")
+        self.assertNotIn("вне моей роли", spending["reply"])
+        self.assertNotIn("Сначала задайте банковский вопрос", spending["reply"])
+        self.assertEqual(spending["steps"][0]["tool"], "get_transactions")
+
+    def test_limit_and_fee_questions_use_demo_settings(self):
+        limit = self._say("Какой у меня лимит на перевод?")
+        self.assertIn("10000.00 BYN", limit["reply"])
+        self.assertIsNone(limit["draft"])
+
+        fee = self._say("Есть ли комиссия за перевод?")
+        self.assertIn("комиссия", fee["reply"].lower())
+        self.assertIn("не начисляется", fee["reply"])
+        self.assertIsNone(fee["draft"])
+
+    def test_ambiguous_banking_question_gets_a_leading_prompt(self):
+        reply = self._say("расскажи про налоги")
+        self.assertTrue(reply["clarification"])
+        self.assertIn("Уточните", reply["reply"])
+        self.assertTrue(reply["suggestions"])
+        self.assertIsNone(reply["draft"])
+
+        payment = self._say("Что с платежом?")
+        self.assertTrue(payment["clarification"])
+        self.assertIn("pay_", payment["reply"])
+        self.assertIsNone(payment["draft"])
+
+    def test_unknown_banking_topic_after_payment_keeps_its_context(self):
+        self.session.last_payment_id = "pay_" + "0" * 16
+        self.session.save(update_fields=["last_payment_id"])
+        reply = self._say("расскажи про налоги")
+        self.assertTrue(reply["clarification"])
+        self.assertIn("налоги", reply["reply"])
+        self.assertIsNone(reply["draft"])
+
+    def test_short_follow_up_question_during_payment_is_not_rejected(self):
+        self._say("Подготовь перевод ООО Альфа")
+        reply = self._say("а сколько?")
+        self.assertNotIn("вне моей роли", reply["reply"])
+        self.assertIn("сумму", reply["reply"].lower())
+
+    def test_safety_reference_questions_are_answered(self):
+        self.assertIn("демонстрационный", self._say("Это безопасно?")["reply"].lower())
+        self.assertIn("демонстрационный", self._say("Это небезопасно?")["reply"].lower())
+        self.assertIn("УНП", self._say("Что такое УНП?")["reply"])
+        self.assertIn("БИК", self._say("Что такое БИК?")["reply"])
 
     @override_settings(LLM_PROVIDER="llama.cpp")
     def test_summary_and_period_follow_up_work_while_model_is_offline(self):
@@ -788,7 +876,7 @@ class AgentFlowTests(TestCase):
         self.assertNotIn("Другой профиль", first["reply"])
         self.assertEqual(first["steps"][0]["tool"], "get_counterparties")
         self.assertIn(f"Подготовь перевод на {contact.pk}", first["suggestions"])
-        self.assertNotIn("Я отвечаю на банковские вопросы", self._say("Как дела?")["reply"])
+        self.assertNotIn("вне моей роли", self._say("Как дела?")["reply"])
 
     @override_settings(LLM_PROVIDER="llama.cpp")
     def test_transfer_to_mom_searches_before_requesting_amount_and_resumes_after_add(self):

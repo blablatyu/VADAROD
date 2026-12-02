@@ -6,6 +6,7 @@
 import re
 from random import choice
 from decimal import Decimal
+from difflib import get_close_matches
 
 from django.conf import settings
 from django.db import transaction
@@ -54,6 +55,21 @@ _SUGGESTION_GROUPS = (
         "Покажи контакты",
         "Сколько денег на счетах?",
     )),
+    (re.compile(r"лимит|ограничен|максимальн"), (
+        "Какой лимит на перевод?",
+        "Подготовь перевод",
+        "Сколько денег на счетах?",
+    )),
+    (re.compile(r"комисси|тариф|стоимость|сколько стоит"), (
+        "Есть ли комиссия за перевод?",
+        "Подготовь перевод",
+        "Покажи последние операции",
+    )),
+    (re.compile(r"безопас|мошенник|доверять|реальные деньги"), (
+        "Это безопасно?",
+        "Что ты умеешь?",
+        "Подготовь перевод",
+    )),
     (re.compile(r"баланс|остат|счет|деньг|денег|средств"), (
         "Сколько денег на счетах?",
         "Покажи последние операции",
@@ -71,7 +87,35 @@ GREETING_TEXT = (
     "найти контрагента, подготовить платёж и объяснить его статус. "
     "Платёж исполняется только после вашего подтверждения в интерфейсе."
 )
-OUT_OF_SCOPE_TEXT = "Я отвечаю на банковские вопросы. Могу показать контакты, проверить остаток или подготовить перевод."
+OUT_OF_SCOPE_TEXT = (
+    "Это вне моей роли в демо. Я помогаю с платежами, счетами, операциями и курсами: "
+    "могу показать остатки, найти операцию или подготовить платёж."
+)
+
+# Интенты, которым доверяем без дополнительных банковских слов. Сюда не входят
+# UNKNOWN/FOLLOW_UP и неподдержанные сценарии (сделки, календарь).
+_TRUSTED_INTENTS = {
+    "BALANCE", "RATES", "TRANSACTIONS", "SUMMARY", "FORECAST", "LIMITS", "FEES",
+    "PREPARE_PAYMENT", "INTERNAL_TRANSFER", "REPEAT_PAYMENT", "PAYMENT_STATUS",
+    "LIST_PAYMENTS", "FIND_COUNTERPARTY", "CONTACTS", "EDIT_PAYMENT", "DELETE_CONTACT",
+    "EXPLAIN", "WHY_REJECTED", "HELP", "GREETING",
+}
+# Слова, которые однозначно уводят в другую тему. Используются только когда рядом
+# нет банковского слова, поэтому «анекдот про банк» и «оплатить билет» не блокируются.
+_OFF_TOPIC_RE = re.compile(
+    r"\b(?:погод\w*|неб(?:о|а|у|ом|е|еса|ес|есам|есами|есах)\b|анекдот\w*|шутк\w*|стих\w*|песн\w*|космос\w*|рецепт\w*|"
+    r"футбол\w*|матч\w*|фильм\w*|сериал\w*|музык\w*|президент\w*|политик\w*|"
+    r"новост\w*|гороскоп\w*|праздник\w*|билет\w*|кот(?:ы|а|у|ом|е|и|ов|ам|ами|ах)?|"
+    r"собак\w*|борщ\w*|кулинар\w*|спорт\w*|отдых\w*)\b",
+    re.IGNORECASE,
+)
+_BANKING_VOCAB = (
+    "банк", "платеж", "перевод", "баланс", "остаток", "счет", "карта", "деньги",
+    "средства", "операция", "транзакция", "выписка", "списание", "поступление",
+    "расход", "доход", "контрагент", "получатель", "реквизиты", "черновик",
+    "комиссия", "тариф", "лимит", "валюта", "курс", "налог", "зарплата", "возврат",
+    "кредит", "банкомат", "касса", "безопасность", "мошенник",
+)
 
 LEGAL_FORMS = {"ооо", "оао", "зао", "пао", "руп", "уп", "одо", "ип"}
 
@@ -1287,7 +1331,84 @@ def handle_explain(session, steps):
     return _reply(f"Что было известно при предыдущем ответе\n\n{session.last_explanation}\n\nТекущие данные\n{status['reply']}", steps)
 
 
-def _dispatch(session, intent):
+_AWAITING_QUESTIONS = {
+    "recipient": (
+        "Кому перевести? Назовите имя, номер CP или демо-телефон.",
+        ["Покажи контакты", "Добавить контакт", "Отменить"],
+    ),
+    "amount": ("Какая сумма? Например, «300 BYN» или «50 USD».", ["100 BYN", "Отменить"]),
+    "purpose": ("Укажите назначение платежа, например «за канцтовары».", ["за канцтовары", "Отменить"]),
+    "source": ("С какого счёта списать? Назовите счёт или последние 4 цифры.", ["Отменить"]),
+    "target": ("На какой счёт зачислить? Назовите счёт или последние 4 цифры.", ["Отменить"]),
+    "iban": ("Уточните счёт получателя из справочника.", ["Покажи контакты", "Отменить"]),
+    "account": ("Уточните счёт списания.", ["Отменить"]),
+}
+
+
+def _clarification_reply(session, text=""):
+    """Наводящий вопрос вместо «не понял»: опирается на незавершённый платёж и контекст."""
+    pending = session.pending or {}
+    awaiting = pending.get("_awaiting")
+    if pending and awaiting:
+        question, suggestions = _AWAITING_QUESTIONS.get(
+            awaiting,
+            ("Уточните получателя, сумму и назначение платежа.", ["Отменить"]),
+        )
+        result = _reply(f"Продолжаем оформление. {question}", clarification=True)
+        result["suggestions"] = list(suggestions)
+        return result
+    if pending:
+        result = _reply(
+            "Продолжаем оформление платежа? Уточните получателя, сумму или назначение.",
+            clarification=True,
+        )
+        result["suggestions"] = ["Продолжить перевод", "Отменить"]
+        return result
+    # Контекст последнего платежа уместен только для короткой отсылки «а что с ним?»,
+    # а не для любого незнакомого банковского вопроса вроде «расскажи про налоги».
+    payment_follow_up = re.fullmatch(
+        r"(?:а\s+)?(?:что|как|ну)?\s*(?:с\s+(?:ним|ней|платежом|переводом|этим)|"
+        r"статус|там|он|она|оно|это)?\s*[?.!]*",
+        (text or "").lower(),
+    )
+    if session.last_payment_id and payment_follow_up:
+        result = _reply(
+            "Уточните, что нужно: статус последнего платежа, остатки или последние операции?",
+            clarification=True,
+        )
+        result["suggestions"] = [
+            "Статус последнего платежа", "Сколько денег на счетах?", "Покажи последние операции",
+        ]
+        return result
+    fragment = (text or "").strip(" .!?;:«»\"'")
+    prefix = f"Уточните, что сделать с «{fragment[:40]}»." if fragment else "Уточните, пожалуйста, задачу."
+    result = _reply(
+        f"{prefix} Могу показать остатки, найти операции, подготовить платёж или проверить курс.",
+        clarification=True,
+    )
+    result["suggestions"] = ["Сколько денег на счетах?", "Покажи последние операции", "Подготовь перевод"]
+    return result
+
+
+def handle_limits(session, steps):
+    currency = settings.DEMO_CURRENCY
+    result = _reply(
+        f"Лимит одного демо-платежа — {money(settings.PAYMENT_LIMIT)} {currency}. "
+        f"Для валютного платежа лимит проверяется по сумме списания в {currency}. "
+        "Ограничение проверяется при подготовке, изменении и подтверждении платежа.",
+        steps,
+    )
+    result["suggestions"] = ["Подготовь перевод", "Сколько денег на счетах?"]
+    return result
+
+
+def handle_fees(session, steps):
+    result = _reply(knowledge.answer("FEES"), steps)
+    result["suggestions"] = ["Подготовь перевод", "Какой лимит на перевод?"]
+    return result
+
+
+def _dispatch(session, intent, text=""):
     kind = intent["intent"]
     steps = []
     if kind == "GREETING":
@@ -1309,12 +1430,8 @@ def _dispatch(session, intent):
             for value in identifiers
         ]
         return result
-    if kind == "UNKNOWN":
-        return _reply(
-            "Не совсем понял задачу. Скажите, например: «Сколько денег на счетах?» "
-            "или «Подготовь платёж ООО Альфа на 450 рублей за канцтовары».",
-            clarification=True,
-        )
+    if kind in {"UNKNOWN", "FOLLOW_UP"}:
+        return _clarification_reply(session, text)
     if kind == "DEAL_UNSUPPORTED":
         return _reply("Сделки с договорами в текущей демо-версии не реализованы. Могу подготовить обычный платёж.")
     if kind == "CALENDAR_UNSUPPORTED":
@@ -1323,6 +1440,10 @@ def _dispatch(session, intent):
         return handle_balance(session, steps, intent.get("account_hint"), intent.get("account_ordinal"))
     if kind == "RATES":
         return handle_rates(session, intent, steps)
+    if kind == "LIMITS":
+        return handle_limits(session, steps)
+    if kind == "FEES":
+        return handle_fees(session, steps)
     if kind == "TRANSACTIONS":
         return handle_transactions(session, intent, steps)
     if kind == "SUMMARY":
@@ -1485,10 +1606,37 @@ def _transfer_guide():
 
 
 _BANKING_TERMS = re.compile(
-    r"\b(?:банк|платеж|перевод|перевед|перевест|перечисл|оплат|контрагент|получател|контакт|"
-    r"черновик|реквизит|баланс|остат|счет|деньг|денег|рубл|транзакц|расход|поступлен|доход|списан|выписк|"
-    r"курс|котиров|валют|доллар|евро|юан|фунт|злот|рупи|byn|usd|eur|ип|ооо|унп|iban)\w*\b"
+    r"\b(?:банк\w*|плат[её]ж\w*|перевод\w*|перевест\w*|перев[её]л\w*|перечисл\w*|"
+    r"оплат\w*|заплат\w*|оплач\w*|плат(?:ить|ите|ишь|ит|ил\w*|ила|или)\b|"
+    r"контрагент\w*|получател\w*|контакт\w*|справочник\w*|черновик\w*|реквизит\w*|"
+    r"баланс\w*|остат\w*|сч[её]т\w*|счет\w*|деньг\w*|денег\w*|средств\w*|рубл\w*|"
+    r"транзакц\w*|операц\w*|расход\w*|поступлен\w*|доход\w*|списан\w*|зачислен\w*|выписк\w*|"
+    r"курс\w*|котиров\w*|валют\w*|доллар\w*|евро|юан\w*|фунт\w*|злот\w*|рупи\w*|"
+    r"byn|usd|eur|ип|ооо|оао|зао|пао|руп|одо|унп|iban|бик|"
+    r"лимит\w*|комисси\w*|тариф\w*|налог\w*|зарплат\w*|аванс\w*|возврат\w*|долг\w*|"
+    r"кредит\w*|овердрафт\w*|карт(?:а|ы|е|у|ой|ам|ами|ах)\b|эквайринг\w*|касс\w*|"
+    r"наличн\w*|банкомат\w*|безопас\w*|мошенник\w*|подтвержд\w*|отмен\w*|"
+    r"статус\w*|покупк\w*|трат\w*|потрат\w*)\b",
+    re.IGNORECASE,
 )
+
+
+def _fuzzy_banking_word(text):
+    """Ловит опечатки в банковских словах: «балнс», «перевсти», «камиссия»."""
+    for word in re.findall(r"[а-яa-z]{4,}", text):
+        if get_close_matches(word, _BANKING_VOCAB, n=1, cutoff=0.87):
+            return True
+    return False
+
+
+def _banking_request(normalized, rules, faq, summary_requested, period_follow_up):
+    return bool(
+        faq or summary_requested or period_follow_up
+        or _BANKING_TERMS.search(normalized)
+        or _fuzzy_banking_word(normalized)
+        or rules["intent"] in _TRUSTED_INTENTS
+        or rules["counterparty_id"] or rules.get("recipient_iban") or rules["payment_id"]
+    )
 
 
 @transaction.atomic
@@ -1555,8 +1703,10 @@ def _process_message(session: ChatSession, text: str):
     creative_request = re.match(r"^(?:расскажи|придумай|напиши)\s+(?:(?:мне|короткий|короткую)\s+)*(?:анекдот|шутку|стих|песню)\b", normalized)
     if translation or creative_request:
         return _reply(OUT_OF_SCOPE_TEXT)
+    if re.search(r"\b(?:не)?безопасн\w*|\bмошенник\w*|\bафер\w*|\bдоверя\w*", normalized):
+        return _reply(knowledge.answer("SAFETY"))
     faq = knowledge.match(text)
-    if faq == "BANK_FAQ":
+    if faq and faq != "TRANSFER_GUIDE" and knowledge.has_answer(faq):
         return _reply(knowledge.answer(faq))
     if faq == "TRANSFER_GUIDE" or re.match(r"^(?:(?:подскажи(?:те)?|скажи(?:те)?|объясни(?:те)?)[, ]+)?(?:как|где|каким образом)\b", normalized) and re.search(
         r"перевест|перевод|перечисл|отправить деньги|платеж", normalized
@@ -1593,6 +1743,11 @@ def _process_message(session: ChatSession, text: str):
                 return _reply("Черновик отменён. Списания не было.", draft=payment)
         return _reply("Для подтверждения или отмены воспользуйтесь кнопками в карточке черновика.")
 
+    if _OFF_TOPIC_RE.search(normalized) and not (
+        _BANKING_TERMS.search(normalized) or _fuzzy_banking_word(normalized)
+    ):
+        return _reply(OUT_OF_SCOPE_TEXT)
+
     pending = session.pending
     mode = "demo-rules"
     rules = parser.parse(text)
@@ -1600,26 +1755,29 @@ def _process_message(session: ChatSession, text: str):
         rules["intent"] = faq
     intent = rules
     recent = session.memory.get("turns", [])[-8:]
-    summary_requested = re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized)
+    summary_requested = re.search(
+        r"сводк|оборот|итог"
+        # Итог по всем операциям — только если после глагола нет конкретного получателя
+        # или назначения: «Сколько я заплатил за аренду?» должно искать операции.
+        r"|сколько (?:мы |я )?(?:всего )?(?:потрат\w*|тратил\w*|покупал\w*|израсходовал\w*|"
+        r"получил\w*|заплатил\w*|оплатил\w*|перев[её]л\w*|заработал\w*)(?: всего)?"
+        r"(?:\s+за\s+(?:\d+\s*(?:день|дня|дней)|месяц|год|неделю|полугодие)|[?.!]*$)"
+        r"|сколько (?:всего )?(?:доход|расход|приход|поступлен)"
+        r"|сколько (?:денег )?(?:поступило|поступили|пришло|пришли|ушло|ушли)",
+        normalized,
+    )
     previous_period = session.memory.get("last_period_intent")
     period_follow_up = previous_period and not pending and re.fullmatch(
         r"(?:а )?за (?:последни[ей] )?(?:\d+\s*(?:день|дня|дней)|неделю|месяц|год|12 месяцев)", normalized
     )
     small_talk = re.fullmatch(r"привет|приветствую|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро", normalized)
-    other_topic = re.match(
-        r"^(?:почему|что|кто|какой|какая|какие|где|когда|сколько|расскажи|объясни|напиши|придумай)\s+\S",
-        normalized,
-    )
-    explicit_bank_request = (
-        faq or summary_requested or period_follow_up or _BANKING_TERMS.search(normalized)
-        or rules["counterparty_id"] or rules.get("recipient_iban") or rules["payment_id"]
-        or re.fullmatch(r"почему (?:ты )?так решил|как (?:ты )?посчитал", normalized)
-        or re.fullmatch(r"(?:покажи|найди|оцени)(?: мне)? (?:(?:последн\w*|крайн\w*) )?(?:операци\w*(?: .+)?|(?:историю|прогноз)(?: за .+)?)", normalized)
-        or rules["intent"] == "HELP" and re.fullmatch(r"что (?:ты )?(?:умеешь|можешь)|справка|помощь", normalized)
-        or rules["intent"] in {"PREPARE_PAYMENT", "INTERNAL_TRANSFER"} and rules["amount"] is not None
-    )
-    pending_detail = pending and not other_topic and (
-        rules["amount"] is not None or len(normalized.split()) <= 5
+    explicit_bank_request = _banking_request(normalized, rules, faq, summary_requested, period_follow_up)
+    # Пока идёт оформление, короткий вопрос («а сколько?», «а если больше?») — это продолжение
+    # диалога, а не повод отвечать «это не банковский вопрос».
+    pending_detail = bool(pending) and not _OFF_TOPIC_RE.search(normalized) and (
+        rules["amount"] is not None
+        or len(normalized.split()) <= 7
+        or rules["intent"] not in {"UNKNOWN", "FOLLOW_UP"}
     )
     if not (explicit_bank_request or small_talk or pending_detail):
         return _reply(OUT_OF_SCOPE_TEXT)
@@ -1659,7 +1817,7 @@ def _process_message(session: ChatSession, text: str):
     intent = _continue_request(text, intent, pending)
     if intent["intent"] == "TRANSACTIONS":
         intent["latest_only"] = bool(re.search(r"последн(?:яя|юю|ий|его|ее)|крайнюю", normalized)) or intent.get("latest_only", False)
-    result = _dispatch(session, intent)
+    result = _dispatch(session, intent, text)
     interrupted_payment = pending.get("intent") in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"} and intent["intent"] not in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"}
     _save_context(session, intent, result, keep_pending=interrupted_payment or intent["intent"] in {"EXPLAIN", "WHY_REJECTED"})
     result["mode"] = mode

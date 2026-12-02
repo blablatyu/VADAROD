@@ -11,7 +11,7 @@ from . import knowledge
 INTENTS = (
     "BALANCE", "RATES", "TRANSACTIONS", "SUMMARY", "CONTACTS", "FIND_COUNTERPARTY", "PREPARE_PAYMENT",
     "INTERNAL_TRANSFER", "REPEAT_PAYMENT", "FORECAST", "PAYMENT_STATUS", "EXPLAIN", "WHY_REJECTED",
-    "LIST_PAYMENTS", "EDIT_PAYMENT", "DELETE_CONTACT",
+    "LIST_PAYMENTS", "EDIT_PAYMENT", "DELETE_CONTACT", "LIMITS", "FEES",
     "GREETING", "HELP", "UNKNOWN", "FOLLOW_UP", "DEAL_UNSUPPORTED", "CALENDAR_UNSUPPORTED",
 )
 
@@ -50,6 +50,7 @@ PAYMENT_STATUS — статус, EXPLAIN — объяснить последни
 LIST_PAYMENTS — список последних платежей и черновиков, EDIT_PAYMENT — изменить существующий
 черновик до подтверждения (счёт списания, сумма, назначение, счёт получателя),
 DELETE_CONTACT — удалить контакт из справочника после отдельного подтверждения,
+LIMITS — лимит платежа, FEES — комиссия и тарифы,
 FOLLOW_UP — пользователь дополняет незавершённый запрос без новой задачи.
 GREETING — приветствие, HELP — возможности, DEAL_UNSUPPORTED — договор, CALENDAR_UNSUPPORTED —
 напоминание или календарь, UNKNOWN — остальное, в том числе согласие или попытка отправить
