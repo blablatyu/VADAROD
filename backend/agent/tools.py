@@ -85,7 +85,9 @@ def _get_transactions(args, ctx):
 
 
 def _get_counterparties(args, ctx):
-    return {"counterparties": banking.search_counterparties(args["client_id"], args.get("query", ""))}
+    return {"counterparties": banking.search_counterparties(
+        args["client_id"], args.get("query", ""), linked_only=args.get("linked_only", False),
+    )}
 
 
 def _validate_payment(args, ctx):
@@ -135,7 +137,7 @@ SPECS = {
     ),
     "get_counterparties": (
         _get_counterparties, True, "Найти контрагента в справочнике",
-        {"client_id": ("int", True), "query": ("str", False)},
+        {"client_id": ("int", True), "query": ("str", False), "linked_only": ("bool", False)},
     ),
     "validate_payment": (
         _validate_payment, True, "Проверить платёж (без создания)",
@@ -173,6 +175,10 @@ def _validate_args(name, raw):
             continue
         if kind == "int":
             clean[key] = _int(value, key)
+        elif kind == "bool":
+            if not isinstance(value, bool):
+                raise ApiError("INVALID_ARGUMENT", f"Параметр «{key}» должен быть логическим.", 400)
+            clean[key] = value
         elif kind == "iban":
             clean[key] = _iban_arg(value, key)
         else:

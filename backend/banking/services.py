@@ -139,10 +139,12 @@ def add_demo_contact_account(client_id, contact_id, iban):
         raise ApiError("CONTACT_EXISTS", "Этот IBAN уже принадлежит другой записи.", 409) from exc
 
 
-def search_counterparties(client_id, query=""):
+def search_counterparties(client_id, query="", linked_only=False):
     client = get_client(client_id)
     linked_ids = set(client.counterparties.values_list("id", flat=True))
     qs = Counterparty.objects.filter(Q(owner__isnull=True) | Q(owner_id=client_id)).prefetch_related("accounts")
+    if linked_only:
+        qs = qs.filter(pk__in=linked_ids)
     if query:
         q = query.strip().lower()
         candidates = list(qs)
@@ -150,7 +152,7 @@ def search_counterparties(client_id, query=""):
         exact = [c for c in candidates if q == c.id.lower() or (name and name == _contact_name(c.name))
                  or q == c.unp or (c.id in linked_ids and q == _demo_phone(c.id))]
         qs = exact or [c for c in candidates if name and name in _contact_name(c.name)]
-        if not qs and len(name) >= 5 and name[-1] in "еуы":
+        if not qs and len(name) >= 4 and name[-1] in "еуы":
             qs = [c for c in candidates if _contact_name(c.name) == name[:-1] + "а"]
     else:
         qs = list(qs)

@@ -7,7 +7,7 @@
 import re
 from decimal import Decimal, InvalidOperation
 
-CP_ID_RE = re.compile(r"CP-\d{3}", re.IGNORECASE)
+CP_ID_RE = re.compile(r"\b(?:CP-\d{3}|CT-[a-f0-9]{16})\b", re.IGNORECASE)
 SCALED_AMOUNT_RE = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(тысяч(?:а|и)?|тыс\.?|миллион(?:а|ов)?)(?!\w)", re.I)
 PAY_ID_RE = re.compile(r"pay_[0-9a-f]{16}", re.IGNORECASE)
 IBAN_RE = re.compile(r"\bBY\d{2}[A-Z0-9]{24}\b", re.IGNORECASE)
@@ -259,7 +259,8 @@ def parse(text):
     elif re.search(r"\b(?:месяц|30 суток)\b", low):
         result["days"] = 30
 
-    if re.search(r"\bконтакты\b|\bсписок получателей\b|\bкому (?:могу |можно )?перевести\b", low):
+    if re.search(r"\bконтакты\b|\bсписок (?:моих |сохраненных )?(?:контактов|получателей)\b"
+                 r"|\bкому (?:я )?(?:могу |можно )?(?:перевести|отправить|перечислить)\b", low):
         result["intent"] = "CONTACTS"
     elif re.search(r"почему|причин", low) and re.search(
         r"отклон|отказ|ошиб|не прош|не исполн|не удал|заблок|лимит", low
@@ -309,6 +310,8 @@ def parse(text):
 
     if result["intent"] in ("FIND_COUNTERPARTY", "PREPARE_PAYMENT") and not result["counterparty_query"]:
         result["counterparty_query"] = _bare_name(t)
+    if result["intent"] in {"PREPARE_PAYMENT", "FIND_COUNTERPARTY"} and _norm(result["counterparty_query"]) in {"маме", "маму", "мамы"}:
+        result["counterparty_query"] = "Мама"
     if result["intent"] in {"FIND_COUNTERPARTY", "PREPARE_PAYMENT", "REPEAT_PAYMENT", "TRANSACTIONS"}:
         unp = re.search(r"\bУНП\s*(\d{9})\b", t, re.IGNORECASE)
         if unp:

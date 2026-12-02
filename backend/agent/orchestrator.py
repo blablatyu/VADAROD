@@ -13,12 +13,14 @@ from banking.services import create_demo_contact
 from common.http import ApiError, money
 from payments.services import parse_amount
 
-from . import llm, parser
+from . import knowledge, llm, parser
 from .models import ChatSession
 from .tools import run_tool
 
 SUGGESTIONS = [
     "Что ты умеешь?",
+    "Кому я могу отправить деньги?",
+    "Список моих контактов",
     "Сколько денег на счетах?",
     "Найди последнюю операцию с ООО Альфа",
     "Оцени остаток через 14 дней",
@@ -31,12 +33,7 @@ GREETING_TEXT = (
     "найти контрагента, подготовить платёж и объяснить его статус. "
     "Платёж исполняется только после вашего подтверждения в интерфейсе."
 )
-
-HELP_TEXT = (
-    "Я помогаю с банковскими задачами в демо-режиме: остатки, операции, поиск контрагентов, "
-    "подготовка платежей и статус. Платёж я только готовлю: исполнить его можно после вашего подтверждения. "
-    "Ничего не отправляю в банк без вашего подтверждения."
-)
+OUT_OF_SCOPE_TEXT = "Я отвечаю на банковские вопросы. Могу показать контакты, проверить остаток или подготовить перевод."
 
 LEGAL_FORMS = {"ооо", "оао", "зао", "пао", "руп", "уп", "одо", "ип"}
 
@@ -252,13 +249,14 @@ def _retry_query(query):
     return max(tokens, key=len) if tokens else None
 
 
-def _find_cp(session, intent, steps):
+def _find_cp(session, intent, steps, linked_only=False):
     query = intent["counterparty_id"] or intent["counterparty_query"]
     if not query and intent["uses_previous_counterparty"] and session.last_counterparty_id:
         query = session.last_counterparty_id
     if not query:
         return None, None, False
-    step = run_tool("get_counterparties", {"client_id": session.client_id, "query": query}, "Ищу получателя в справочнике")
+    args = {"client_id": session.client_id, "query": query, "linked_only": linked_only}
+    step = run_tool("get_counterparties", args, "Ищу получателя в справочнике")
     steps.append(step)
     if not _ok(step):
         return None, step["error"], True
@@ -268,7 +266,7 @@ def _find_cp(session, intent, steps):
         if alt and parser._norm(alt) != parser._norm(query):
             retry = run_tool(
                 "get_counterparties",
-                {"client_id": session.client_id, "query": alt},
+                {**args, "query": alt},
                 "Уточняю поиск получателя",
             )
             steps.append(retry)
@@ -309,30 +307,30 @@ def _offer_contact(intent, steps):
 
 
 def handle_prepare(session, intent, steps, counterparty=None):
-    if intent["amount"] is None:
-        intent["_awaiting"] = "recipient" if not _transaction_query(intent) else "amount"
-        if not (_transaction_query(intent) or (intent["uses_previous_counterparty"] and session.last_counterparty_id)):
-            return _reply("Укажите получателя и сумму платежа, например «ООО Альфа 450 BYN».", steps, clarification=True)
-        return _reply("Введите только сумму, например «300», «300р» или «300,50 BYN». Получателя я запомнил.", steps, clarification=True)
-    try:
-        parsed_amount = parse_amount(intent["amount"])
-    except ApiError as exc:
-        intent["_awaiting"] = "amount"
-        return _reply(exc.message, steps, clarification=True, error=exc.code)
+    parsed_amount = None
     currency = intent["currency"] or settings.DEMO_CURRENCY
-    if currency != settings.DEMO_CURRENCY:
-        intent.update(amount=None, currency=None, _awaiting="amount")
-        return _reply(f"Демо-переводы доступны в {settings.DEMO_CURRENCY}. Введите сумму в этой валюте.", steps,
-                      clarification=True, error="UNSUPPORTED_CURRENCY")
-    if parsed_amount > settings.PAYMENT_LIMIT:
-        intent.update(amount=None, _awaiting="amount")
-        return _reply(f"Сумма {money(parsed_amount)} {currency} превышает лимит {money(settings.PAYMENT_LIMIT)} {currency}. "
-                      "Введите меньшую сумму.", steps, clarification=True, error="LIMIT_EXCEEDED")
-    cps, err, queried = ([counterparty], None, True) if counterparty else _find_cp(session, intent, steps)
+    if intent["amount"] is not None:
+        try:
+            parsed_amount = parse_amount(intent["amount"])
+        except ApiError as exc:
+            intent["_awaiting"] = "amount"
+            return _reply(exc.message, steps, clarification=True, error=exc.code)
+        if currency != settings.DEMO_CURRENCY:
+            intent.update(amount=None, currency=None, _awaiting="amount")
+            return _reply(f"Демо-переводы доступны в {settings.DEMO_CURRENCY}. Введите сумму в этой валюте.", steps,
+                          clarification=True, error="UNSUPPORTED_CURRENCY")
+        if parsed_amount > settings.PAYMENT_LIMIT:
+            intent.update(amount=None, _awaiting="amount")
+            return _reply(f"Сумма {money(parsed_amount)} {currency} превышает лимит {money(settings.PAYMENT_LIMIT)} {currency}. "
+                          "Введите меньшую сумму.", steps, clarification=True, error="LIMIT_EXCEEDED")
+    cps, err, queried = ([counterparty], None, True) if counterparty else _find_cp(session, intent, steps, linked_only=True)
     if err:
         return _reply(err, steps, error=err)
     if not queried:
         intent["_awaiting"] = "recipient"
+        if parsed_amount is None:
+            return _reply("Кому перевести? Укажите получателя и сумму, например «ООО Альфа 450 BYN».",
+                          steps, clarification=True)
         return _reply("Кому перевести? Укажите имя, номер CP или демо-телефон. Список можно открыть запросом «Покажи контакты».", steps, clarification=True)
     if not cps:
         intent["_awaiting"] = "recipient"
@@ -343,6 +341,10 @@ def handle_prepare(session, intent, steps, counterparty=None):
         return _reply(f"Уточните получателя:\n{names}", steps, clarification=True)
     cp = cps[0]
     intent["counterparty_id"] = cp["id"]
+    if parsed_amount is None:
+        intent["_awaiting"] = "amount"
+        return _reply(f"Получатель — {cp['name']}. Введите сумму в {settings.DEMO_CURRENCY}, например «300» или «300,50 BYN».",
+                      steps, clarification=True)
     if not intent["purpose"]:
         intent["_awaiting"] = "purpose"
         return _reply(f"Сумма — {money(parsed_amount)} {currency}. Укажите назначение платежа, например «за канцтовары».",
@@ -450,20 +452,20 @@ def _dispatch(session, intent):
     if kind == "GREETING":
         return _reply(GREETING_TEXT)
     if kind == "HELP":
-        return _reply(HELP_TEXT + "\n\nПокажу демо-контакты и подготовлю черновик по указанному демо-номеру телефона.")
+        return _reply(knowledge.answer("HELP"))
     if kind == "CONTACTS":
-        step = run_tool("get_counterparties", {"client_id": session.client_id}, "Открываю демо-контакты")
+        step = run_tool("get_counterparties", {"client_id": session.client_id, "linked_only": True}, "Открываю демо-контакты")
         if not _ok(step):
             return _reply(step["error"], [step])
         contacts = [cp for cp in step["result"]["counterparties"] if cp["linked"]]
         if not contacts:
             return _reply("У этого профиля пока нет демо-контактов.", [step])
-        lines = [f"• {cp['name']} · {cp['demo_phone']}" for cp in contacts]
+        lines = [f"• {cp['name']}" + (f" · {cp['demo_phone']}" if cp["demo_phone"] else "") for cp in contacts]
         result = _reply("Демо-контакты\n\n" + "\n".join(lines), [step])
+        identifiers = [cp["demo_phone"] or cp["id"] for cp in contacts]
         result["suggestions"] = [
-            cp["demo_phone"] if session.pending.get("intent") == "PREPARE_PAYMENT"
-            else f"Подготовь перевод на {cp['demo_phone']}"
-            for cp in contacts
+            value if session.pending.get("intent") == "PREPARE_PAYMENT" else f"Подготовь перевод на {value}"
+            for value in identifiers
         ]
         return result
     if kind == "UNKNOWN":
@@ -538,6 +540,9 @@ def _continue_request(text, intent, pending):
         extra["counterparty_id"] = None
         if extra["counterparty_query"] != pending.get("counterparty_query"):
             extra.setdefault("recipient_iban", None)
+    elif extra.get("counterparty_id") and extra["counterparty_id"] != pending.get("counterparty_id"):
+        extra["counterparty_query"] = None
+        extra.setdefault("recipient_iban", None)
     return {**pending, **extra}
 
 
@@ -563,19 +568,14 @@ def process_message(session: ChatSession, text: str):
 
 
 def _transfer_guide():
-    result = _reply(
-        "Откройте «Платежи» → «Новый платёж» или напишите здесь «Подготовь перевод». "
-        "Укажите получателя из демо-контактов, сумму в BYN и назначение. "
-        "Я подготовлю черновик. Проверьте реквизиты в карточке и нажмите «Подтвердить», "
-        "если всё верно."
-    )
+    result = _reply(knowledge.answer("TRANSFER_GUIDE"))
     result["suggestions"] = ["Подготовь перевод", "Покажи контакты"]
     return result
 
 
 _BANKING_TERMS = re.compile(
-    r"\b(?:плат[её]ж|перевод|перевед|перевест|оплат|контрагент|реквизит|баланс|остат|счет|бюджет|"
-    r"транзакц|закуп|расход|поступлен|доход|списан|выписк|черновик|byn|ип|ооо|унп|iban)\w*\b"
+    r"\b(?:банк|платеж|перевод|перевед|перевест|перечисл|оплат|контрагент|получател|контакт|"
+    r"реквизит|баланс|остат|счет|деньг|денег|рубл|транзакц|расход|поступлен|доход|списан|выписк|byn|ип|ооо|унп|iban)\w*\b"
 )
 
 
@@ -590,7 +590,7 @@ def _contact_message(session, text, normalized):
         session.memory.pop("new_contact", None)
         session.last_counterparty_id = contact.pk
         session.save(update_fields=["last_counterparty_id"])
-        if session.pending.get("intent") == "PREPARE_PAYMENT":
+        if session.pending.get("intent") == "PREPARE_PAYMENT" and session.pending.get("_awaiting") == "recipient":
             session.pending.update(counterparty_id=contact.pk, counterparty_query=None, recipient_iban=None)
             session.save(update_fields=["pending"])
         result = _reply(f"Демо-контакт «{contact.name}» сохранён.")
@@ -632,10 +632,16 @@ def _process_message(session: ChatSession, text: str):
     if contact_reply is not None:
         return contact_reply
     translation = re.search(
-        r"\bперев(?:ести|еди(?:те)?|од)\b.*(?:\b(?:слово|фраз[ау]|текст|предложение|язык[ае]?)\b|\bна (?:английский|русский|белорусский)\b)",
+        r"\bперев(?:ести|еди(?:те)?|од)\b.*(?:\b(?:слово|фраз[ау]|текст|статью|предложение|язык[ае]?)\b|\bна (?:английский|русский|белорусский)\b)",
         normalized,
     )
-    if not translation and re.match(r"^(?:(?:подскажи(?:те)?|скажи(?:те)?|объясни(?:те)?)[, ]+)?(?:как|где|каким образом)\b", normalized) and re.search(
+    creative_request = re.match(r"^(?:расскажи|придумай|напиши)\s+(?:(?:мне|короткий|короткую)\s+)*(?:анекдот|шутку|стих|песню)\b", normalized)
+    if translation or creative_request:
+        return _reply(OUT_OF_SCOPE_TEXT)
+    faq = knowledge.match(text)
+    if faq == "BANK_FAQ":
+        return _reply(knowledge.answer(faq))
+    if faq == "TRANSFER_GUIDE" or re.match(r"^(?:(?:подскажи(?:те)?|скажи(?:те)?|объясни(?:те)?)[, ]+)?(?:как|где|каким образом)\b", normalized) and re.search(
         r"перевест|перевод|перечисл|отправить деньги|платеж", normalized
     ):
         return _transfer_guide()
@@ -666,6 +672,8 @@ def _process_message(session: ChatSession, text: str):
     pending = session.pending
     mode = "demo-rules"
     rules = parser.parse(text)
+    if faq:
+        rules["intent"] = faq
     intent = rules
     recent = session.memory.get("turns", [])[-8:]
     summary_requested = re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized)
@@ -673,27 +681,29 @@ def _process_message(session: ChatSession, text: str):
     period_follow_up = previous_period and not pending and re.fullmatch(
         r"(?:а )?за (?:последни[ей] )?(?:\d+\s*(?:день|дня|дней)|неделю|месяц|год|12 месяцев)", normalized
     )
-    general_question = re.match(r"^(?:почему|что такое|кто такой|расскажи|объясни|сколько будет)\s+\S", normalized)
-    free_dialogue = translation or ((not pending or general_question) and not _BANKING_TERMS.search(normalized))
-    if settings.LLM_PROVIDER == "llama.cpp" and free_dialogue:
-        explicit_bank_request = summary_requested or period_follow_up or rules["intent"] in {
-            "CONTACTS", "HELP", "BALANCE", "PAYMENT_STATUS", "FORECAST", "GREETING", "PREPARE_PAYMENT"
-        } or re.fullmatch(r"почему (?:ты )?так решил|как (?:ты )?посчитал", normalized) or re.fullmatch(
-            r"(?:покажи|найди)(?: мне)? (?:операции|историю|прогноз)(?: за .+)?", normalized
-        )
-        if not explicit_bank_request:
-            try:
-                result = _reply(llm.converse(text, recent))
-                result.update(mode="local-llm", suggestions=[])
-                return result
-            except llm.ModelUnavailable:
-                result = _reply("Локальная модель сейчас недоступна. Я могу помочь с банковскими задачами, пока она запускается.")
-                result["mode"] = "llm-fallback"
-                return result
+    small_talk = re.fullmatch(r"привет|приветствую|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро", normalized)
+    other_topic = re.match(
+        r"^(?:почему|что|кто|какой|какая|какие|где|когда|сколько|расскажи|объясни|напиши|придумай)\s+\S",
+        normalized,
+    )
+    explicit_bank_request = (
+        faq or summary_requested or period_follow_up or _BANKING_TERMS.search(normalized)
+        or rules["counterparty_id"] or rules.get("recipient_iban") or rules["payment_id"]
+        or re.fullmatch(r"почему (?:ты )?так решил|как (?:ты )?посчитал", normalized)
+        or re.fullmatch(r"(?:покажи|найди|оцени)(?: мне)? (?:операции|историю|прогноз)(?: за .+)?", normalized)
+        or rules["intent"] == "HELP" and re.fullmatch(r"что (?:ты )?(?:умеешь|можешь)|справка|помощь", normalized)
+        or rules["intent"] == "PREPARE_PAYMENT" and rules["amount"] is not None
+    )
+    pending_detail = pending and not other_topic and (
+        rules["amount"] is not None or len(normalized.split()) <= 5
+    )
+    if not (explicit_bank_request or small_talk or pending_detail):
+        return _reply(OUT_OF_SCOPE_TEXT)
     known_local_workflow = settings.LLM_PROVIDER == "llama.cpp" and (
         rules["intent"] != "UNKNOWN" or summary_requested or period_follow_up
     )
-    if llm.configured() and not known_local_workflow:
+    named_transfer = rules["intent"] == "PREPARE_PAYMENT" and bool(_transaction_query(rules)) and _BANKING_TERMS.search(normalized)
+    if llm.configured() and explicit_bank_request and not (faq or named_transfer or known_local_workflow or pending_detail):
         try:
             intent = llm.plan(text, pending, session.last_counterparty_id, recent)
             mode = "local-llm"
@@ -720,11 +730,6 @@ def _process_message(session: ChatSession, text: str):
     if intent["intent"] == "TRANSACTIONS":
         intent["latest_only"] = bool(re.search(r"последн(?:яя|юю|ий|его|ее)|крайнюю", normalized)) or intent.get("latest_only", False)
     result = _dispatch(session, intent)
-    if intent["intent"] in {"GREETING", "UNKNOWN"} and mode == "local-llm":
-        try:
-            result = _reply(llm.converse(text, recent))
-        except llm.ModelUnavailable:
-            mode = "llm-fallback"
     interrupted_payment = pending.get("intent") in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"} and intent["intent"] not in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"}
     _save_context(session, intent, result, keep_pending=interrupted_payment or intent["intent"] in {"EXPLAIN", "WHY_REJECTED"})
     result["mode"] = mode
@@ -735,7 +740,7 @@ def process_receipt(session, fields):
     intent = {**parser.parse(""), **fields, "intent": "PREPARE_PAYMENT"}
     steps = []
     query = fields["counterparty_query"]
-    step = run_tool("get_counterparties", {"client_id": session.client_id, "query": query}, "Сверяю получателя из чека")
+    step = run_tool("get_counterparties", {"client_id": session.client_id, "query": query, "linked_only": True}, "Сверяю получателя из чека")
     steps.append(step)
     if not _ok(step):
         return _reply(f"Не удалось проверить получателя из чека. {step['error']}", steps)
