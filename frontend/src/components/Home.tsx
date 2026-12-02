@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
-import type { Account, BankTransaction } from "../types";
+import type { Account, BankTransaction, RatesResponse } from "../types";
 import { Icon } from "./Icon";
 
 type Props = {
@@ -16,6 +16,7 @@ type Props = {
 
 const groupDigits = new Intl.NumberFormat("ru-BY");
 const formatDate = new Intl.DateTimeFormat("ru-BY", { day: "numeric", month: "short", timeZone: "UTC" });
+const formatRate = new Intl.NumberFormat("ru-BY", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
 
 export function formatMoney(value: string) {
   const [whole, fraction = ""] = value.split(".");
@@ -66,6 +67,17 @@ export function Home({
   const [makePrimary, setMakePrimary] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState("");
+  const [rates, setRates] = useState<RatesResponse | null>(null);
+  const [ratesError, setRatesError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api.rates()
+      .then(data => { if (active) { setRates(data); setRatesError(false); } })
+      .catch(() => { if (active) setRatesError(true); });
+    return () => { active = false; };
+  }, []);
+
   const known = accounts?.filter((account) => account.balance !== null) ?? [];
   const total = known.length ? formatMoney(sumBalances(known)) : "—";
   const currency = accounts?.[0]?.currency ?? "BYN";
@@ -137,6 +149,35 @@ export function Home({
           </span>
         </button>
       </div>
+
+      <section className="rates-panel" aria-label="Официальные курсы НБРБ">
+        <div className="section-head">
+          <h2 className="section-title">Курсы НБРБ</h2>
+          <span className="rates-date">
+            {rates?.rates.length
+              ? `на ${formatDate.format(new Date(`${rates.rates[0].rate_date}T00:00:00Z`))}`
+              : "официальные"}
+          </span>
+        </div>
+        {ratesError ? (
+          <p className="empty-state">Курсы временно недоступны. Платежи в BYN работают как обычно.</p>
+        ) : !rates ? (
+          <div className="rates-skeleton" role="status" aria-label="Загружаем курсы" />
+        ) : (
+          <ul className="rates-list">
+            {rates.rates.map(rate => (
+              <li key={rate.code}>
+                <span className="rate-code">{rate.code}</span>
+                <strong>{formatRate.format(Number(rate.unit_rate))}</strong>
+                <small>BYN</small>
+              </li>
+            ))}
+          </ul>
+        )}
+        {rates?.stale && (
+          <p className="hint">Показан последний сохранённый курс: источник временно недоступен.</p>
+        )}
+      </section>
 
       {!assistantEnabled && (
         <section className="mode-banner" aria-label="Режим работы">

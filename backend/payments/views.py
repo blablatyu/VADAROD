@@ -33,6 +33,20 @@ def payments(request):
 
 
 @api(["POST"])
+def transfers(request):
+    body = json_body(request)
+    payload = services.prepare_internal_transfer(
+        client_id=require_int(body, "client_id"),
+        account_iban=require_str(body, "account_iban", 34),
+        target_account_iban=require_str(body, "target_account_iban", 34),
+        amount_raw=body.get("amount"),
+        currency=str(body.get("currency") or "").strip().upper(),
+        purpose=str(body.get("purpose") or "")[:200],
+    )
+    return ok(payload, 201)
+
+
+@api(["POST"])
 def validate(request):
     body = json_body(request)
     checks, _ = services.validate_payment(

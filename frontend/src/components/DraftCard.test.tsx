@@ -19,6 +19,7 @@ const draft: Payment = {
   status: "AWAITING_CONFIRMATION",
   status_label: "Ожидает подтверждения",
   client_id: 20,
+  kind: "EXTERNAL",
   account_iban: "BY02BPSB30121962750139330010",
   counterparty_id: "CP-001",
   recipient_name: "ООО Альфа",
@@ -26,6 +27,11 @@ const draft: Payment = {
   recipient_iban: "BY02BPSB30121962750139330000",
   amount: "450.00",
   currency: "BYN",
+  source_amount: null,
+  source_currency: "",
+  exchange_rate: null,
+  rate_date: null,
+  rate_source: "",
   purpose: "канцтовары",
   bank_reference: "",
   error_code: "",
@@ -38,7 +44,27 @@ const draft: Payment = {
 
 afterEach(() => vi.restoreAllMocks());
 
+const internalDraft: Payment = {
+  ...draft,
+  kind: "INTERNAL",
+  counterparty_id: null,
+  recipient_name: "Mir",
+  recipient_unp: "",
+  recipient_iban: secondAccount,
+  purpose: "Перевод между своими счетами",
+};
+
 describe("DraftCard", () => {
+  it("renders an internal transfer as own accounts without a UNP", () => {
+    render(<DraftCard clientId={20} draft={internalDraft} onUpdate={() => {}} />);
+
+    expect(screen.getByText("Между счетами")).toBeInTheDocument();
+    expect(screen.getByText("Счёт зачисления")).toBeInTheDocument();
+    expect(screen.getByText("Mir")).toBeInTheDocument();
+    expect(screen.queryByText("УНП")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Подтвердить" })).toBeInTheDocument();
+  });
+
   it("does not call the confirm endpoint without an explicit click", () => {
     const confirm = vi.spyOn(api, "confirm");
     render(<DraftCard clientId={20} draft={draft} onUpdate={() => {}} />);
@@ -92,6 +118,42 @@ describe("DraftCard", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(onUpdate).toHaveBeenCalledWith(updated);
     expect(screen.queryByLabelText("Сумма, BYN")).not.toBeInTheDocument();
+  });
+
+  it("shows the NBRB conversion and edits the amount in the source currency", async () => {
+    const converted: Payment = {
+      ...draft,
+      amount: "163.95",
+      source_amount: "50.00",
+      source_currency: "USD",
+      exchange_rate: "3.278900",
+      rate_date: "2026-12-03",
+      rate_source: "НБРБ",
+    };
+    vi.spyOn(api, "accounts").mockResolvedValue({
+      accounts: [makeAccount(draft.account_iban, "5000.00", { display_name: "Основной счёт", is_primary: true })],
+    });
+    const update = vi.spyOn(api, "updatePayment").mockResolvedValue({
+      ...converted, source_amount: "100.00", amount: "327.89",
+    });
+    render(<DraftCard clientId={20} draft={converted} onUpdate={() => {}} />);
+
+    expect(screen.getByText("Конвертация")).toBeInTheDocument();
+    expect(screen.getByText(/50,00 USD → 163,95 BYN/)).toBeInTheDocument();
+    expect(screen.getByText(/Курс НБРБ 3\.278900 на 2026-12-03/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Изменить реквизиты черновика" }));
+    const amount = await screen.findByLabelText("Сумма, USD");
+    expect(amount).toHaveValue("50.00");
+    fireEvent.change(amount, { target: { value: "100.00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => expect(update).toHaveBeenCalledWith(20, converted.id, {
+      account_iban: converted.account_iban,
+      amount: "100.00",
+      purpose: converted.purpose,
+      recipient_iban: converted.recipient_iban,
+    }));
   });
 
   it("shows a server validation error and keeps the draft editable", async () => {

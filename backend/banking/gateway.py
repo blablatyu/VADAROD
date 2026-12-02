@@ -42,6 +42,17 @@ class BankInsufficientFunds(BankError):
     message = "Недостаточно средств на счёте."
 
 
+class BankInvalidTarget(BankError):
+    code = "INVALID_TARGET_ACCOUNT"
+    message = "Счёт зачисления не найден или совпадает со счётом списания."
+
+
+def _account_label(account):
+    if account.name:
+        return account.name
+    return f"Счёт • {account.iban[-4:]}"
+
+
 def execute_transfer(payment):
     """Имитирует исполнение платежа. Возвращает данные ответа банка при успехе."""
     mode = settings.MOCK_BANK_MODE
@@ -53,11 +64,27 @@ def execute_transfer(payment):
         raise BankMalformed()
 
     with transaction.atomic():
-        account = Account.objects.select_for_update().get(client_id=payment.client_id, iban=payment.account_iban)
-        if account.balance is None or account.balance < payment.amount:
+        ibans = {payment.account_iban}
+        if payment.kind == "INTERNAL":
+            ibans.add(payment.recipient_iban)
+        accounts = {
+            account.iban: account
+            for account in Account.objects.select_for_update()
+            .filter(client_id=payment.client_id, iban__in=ibans)
+            .order_by("iban")
+        }
+        source = accounts.get(payment.account_iban)
+        if source is None or source.balance is None or source.balance < payment.amount:
             raise BankInsufficientFunds()
-        account.balance = account.balance - Decimal(payment.amount)
-        account.save(update_fields=["balance"])
+
+        target = None
+        if payment.kind == "INTERNAL":
+            target = accounts.get(payment.recipient_iban)
+            if target is None or target.iban == source.iban:
+                raise BankInvalidTarget()
+
+        source.balance = source.balance - Decimal(payment.amount)
+        source.save(update_fields=["balance"])
         BankTransaction.objects.create(
             client_id=payment.client_id,
             account_iban=payment.account_iban,
@@ -67,4 +94,17 @@ def execute_transfer(payment):
             purpose=payment.purpose,
             payment_id=payment.id,
         )
+        if target is not None:
+            target.balance = target.balance + Decimal(payment.amount)
+            target.save(update_fields=["balance"])
+            BankTransaction.objects.create(
+                client_id=payment.client_id,
+                account_iban=target.iban,
+                date=payment.created_at.date(),
+                counterparty_name=_account_label(source),
+                amount=payment.amount,
+                direction="IN",
+                purpose=payment.purpose,
+                payment_id=payment.id,
+            )
     return {"bank_reference": f"SIM-{uuid.uuid4().hex[:12].upper()}", "status": "Исполнен"}

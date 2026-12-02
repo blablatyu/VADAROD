@@ -8,6 +8,7 @@ import type {
   Contact,
   ContactFields,
   Payment,
+  RatesResponse,
   SpeechStatus,
 } from "./types";
 
@@ -65,6 +66,7 @@ export const api = {
   clients: () => request<{ clients: Client[] }>("/v1/clients"),
   accounts: (clientId: number) =>
     request<{ accounts: Account[] }>(`/v1/accounts?client_id=${clientId}`),
+  rates: () => request<RatesResponse>("/v1/rates"),
   updateAccount: (clientId: number, iban: string, changes: { name?: string; is_primary?: boolean }) =>
     request<Account>(`/v1/accounts/${encodeURIComponent(iban)}?client_id=${clientId}`, {
       method: "PATCH", body: JSON.stringify(changes),

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api";
 import type { Account } from "../types";
 import { Home } from "./Home";
@@ -26,9 +26,28 @@ const props = {
   assistantEnabled: true,
 };
 
+beforeEach(() => {
+  vi.spyOn(api, "rates").mockResolvedValue({
+    rates: [
+      { code: "USD", name: "Доллар США", scale: 1, official_rate: "3.2789", unit_rate: "3.278900", rate_date: "2026-12-03", source: "НБРБ" },
+      { code: "EUR", name: "Евро", scale: 1, official_rate: "3.2909", unit_rate: "3.290900", rate_date: "2026-12-03", source: "НБРБ" },
+    ],
+    source: "НБРБ",
+    fetched_at: "2026-12-03T08:00:00+00:00",
+    stale: false,
+  });
+});
 afterEach(() => vi.restoreAllMocks());
 
 describe("Home account settings", () => {
+  it("shows official NBRB rates", async () => {
+    render(<Home {...props} onAccountsChanged={() => {}} />);
+    expect(await screen.findByText("Курсы НБРБ")).toBeInTheDocument();
+    expect(await screen.findByText("3,2789")).toBeInTheDocument();
+    expect(screen.getByText("3,2909")).toBeInTheDocument();
+    expect(screen.getAllByText("BYN")).not.toHaveLength(0);
+  });
+
   it("renames a non-primary account and makes it the default for drafts", async () => {
     const update = vi.spyOn(api, "updateAccount").mockResolvedValue({
       ...accounts[1], name: "Зарплатный", display_name: "Зарплатный", is_primary: true,

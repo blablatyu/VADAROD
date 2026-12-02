@@ -54,6 +54,16 @@ STATIC_URL = "static/"
 
 DEMO_CURRENCY = os.environ.get("DEMO_CURRENCY", "BYN")
 PAYMENT_LIMIT = Decimal(os.environ.get("PAYMENT_LIMIT", "10000"))
+# Официальные курсы НБРБ для конвертации демо-платежей. Внешние данные, не банковская операция.
+RATES_SOURCE_URL = os.environ.get("RATES_SOURCE_URL", "https://api.nbrb.by/exrates/rates?periodicity=0")
+RATES_CURRENCIES = tuple(
+    code.strip().upper()
+    for code in os.environ.get("RATES_CURRENCIES", "USD,EUR,RUB,PLN,CNY,GBP,INR").split(",")
+    if code.strip()
+)
+RATES_TTL_MINUTES = int(os.environ.get("RATES_TTL_MINUTES") or "60")
+RATES_TIMEOUT = float(os.environ.get("RATES_TIMEOUT") or "5")
+RATES_FAILURE_BACKOFF_SECONDS = int(os.environ.get("RATES_FAILURE_BACKOFF_SECONDS") or "60")
 MOCK_BANK_MODE = os.environ.get("MOCK_BANK_MODE", "ok")
 MOCK_BANK_READ_MODE = os.environ.get("MOCK_BANK_READ_MODE", "ok")
 DEMO_SEED_PATH = BASE_DIR / "data" / "demo_seed.json"
@@ -62,6 +72,11 @@ LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "none")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:1.5b")
 LLM_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "30"))
 LLM_VISION_MODEL = os.environ.get("LLM_VISION_MODEL", "")
+# Живая формулировка готового ответа. Модель переписывает шаблон, но не влияет на действия.
+LLM_NARRATION = os.environ.get("LLM_NARRATION", "1").strip().lower() not in {"0", "false", "no", "off"}
+LLM_RESPONDER_MODEL = os.environ.get("LLM_RESPONDER_MODEL", "")
+LLM_RESPONDER_TIMEOUT = float(os.environ.get("LLM_RESPONDER_TIMEOUT") or "15")
+LLM_RESPONDER_TEMPERATURE = float(os.environ.get("LLM_RESPONDER_TEMPERATURE") or "0.4")
 
 # Локальный нейроголос. auto: Silero (если установлен torch и модель), затем Piper.
 VOICE_PROVIDER = os.environ.get("VOICE_PROVIDER", "auto")

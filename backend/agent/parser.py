@@ -21,7 +21,16 @@ NAME_RE = re.compile(
     re.IGNORECASE,
 )
 QUOTED_RE = re.compile(r"[«\"']([A-Za-zА-Яа-яЁё0-9][^»\"']{1,40})[»\"']")
-MONEY_SUFFIX = r"BYN|RUB|USD|EUR|PLN|CNY|GBP|₽|€|\$|бел\.?\s*руб\w*|руб\w*|[рp]"
+MONEY_SUFFIX = (
+    r"BYN|RUB|USD|EUR|PLN|CNY|GBP|₽|€|\$|бел\.?\s*руб\w*|руб(?:л[а-я]*)?|"
+    r"дол+ар\w*|бакс\w*|евро|юан\w*|фунт\w*|злот\w*|р[укс]?пи\w*|[рp]"
+)
+# Опечатки в названии валюты после суммы: «50 ркпиц» не должны попадать в имя контрагента.
+CURRENCY_WORD_RE = re.compile(
+    r"^(?:руб(?:л[а-я]*)?|дол+ар[а-я]*|бакс[а-я]*|евро|юан[а-я]*|фунт[а-я]*|"
+    r"злот[а-я]*|р[укс]?пи[а-я]*)$",
+    re.IGNORECASE,
+)
 AMOUNT_RE = re.compile(
     rf"(?<![\w.,])([-−]?(?:\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+|\d+))(?:[.,](\d+))?"
     rf"(?:\s*({MONEY_SUFFIX})(?!\w)|(?!\w|[.,]\d))",
@@ -53,6 +62,9 @@ STOPWORDS = {
     "пожалуйста", "можно", "нужно", "надо", "плиз", "пожалуйсто",
     # валюта и время
     "рубль", "рублей", "рубля", "руб", "рублях", "byn", "бел", "копеек",
+    "доллар", "доллара", "долларов", "доллары", "долларах", "бакс", "баксов",
+    "евро", "юань", "юаня", "юаней", "фунт", "фунта", "фунтов",
+    "злотый", "злотого", "злотых", "рупия", "рупии", "рупий", "рупиях",
     "сегодня", "завтра", "вчера", "сейчас", "срочно", "неделю", "недели",
     "дней", "дня", "день", "месяц", "месяца", "год", "года",
     # служебные
@@ -191,6 +203,72 @@ def _purpose(text):
     return value
 
 
+_ACCOUNT_GENERIC = {
+    "карта", "карты", "карту", "карте", "картой", "картою", "картам", "картами",
+    "счет", "счета", "счету", "счетом", "счете", "счетов", "счетам", "счетами",
+    "мой", "моя", "мое", "моей", "моего", "мою", "моим", "свой", "своя", "свое",
+    "своей", "своего", "свою", "своим", "текущий", "текущего", "основной", "основного",
+    "рубль", "рублей", "рубля", "руб", "byn", "бел", "деньги", "денег",
+    "перевод", "перевода", "переводу", "переводом", "переводе",
+    "платеж", "платежа", "платежу", "платежом", "платеже",
+    "оплата", "оплаты", "оплату", "оплатой", "оплате",
+    "документ", "документа", "документу", "документом",
+    "поручение", "поручения", "реквизит", "реквизиты", "реквизитов",
+}
+
+
+def _account_query(value):
+    """Очищает название счёта от служебных слов и кавычек."""
+    cleaned = (value or "").strip(" .,!?;:«»\"'")
+    tokens = re.findall(r"[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9\-]*", cleaned)
+    keep = [token for token in tokens if _norm(token) not in _ACCOUNT_GENERIC]
+    if not keep or (len(keep) == 1 and re.fullmatch(r"\d{1,3}", keep[0])):
+        return None
+    return " ".join(keep)[:80] or None
+
+
+def _account_refs(text):
+    """Извлекает названия счетов списания и зачисления из фразы «с карты X на карту Y»."""
+    source = target = None
+    target_explicit = False
+    source_match = re.search(
+        r"\b(?:с|со)\s+(?:(?:моей|моего|своей|своего)\s+)?"
+        r"(?:карт[а-яё]*|сч[её]т[а-яё]*)\s+«?"
+        r"([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9\- ]{0,40}?)»?"
+        r"(?=\s+на\s+|\s+за\s+|$|[,.!?]|\s+\d)",
+        text, re.IGNORECASE,
+    )
+    if source_match:
+        source = _account_query(source_match.group(1))
+    if not source:
+        source_match = re.search(
+            r"\b(?:с|со)\s+«?([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9\-]{1,24})»?\s+(?=на\s+)",
+            text, re.IGNORECASE,
+        )
+        if source_match:
+            source = _account_query(source_match.group(1))
+
+    target_match = re.search(
+        r"\bна\s+(?:(?:мою|мой|свою|свой|своего|моей)\s+)?"
+        r"(?:карт[а-яё]*|сч[её]т[а-яё]*)\s+«?"
+        r"([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9\- ]{0,40}?)»?"
+        r"(?=\s+(?:с|со)\s+|\s+за\s+|$|[,.!?]|\s+\d)",
+        text, re.IGNORECASE,
+    )
+    if target_match:
+        target = _account_query(target_match.group(1))
+        target_explicit = bool(target)
+    if not target and not re.search(rf"\bна\s+(?:{LEGAL_FORMS})\b", text, re.IGNORECASE):
+        target_match = re.search(
+            r"\bна\s+«?([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9\-]{1,24})»?"
+            r"(?=\s+\d|\s+за\s+|$|[,.!?])",
+            text, re.IGNORECASE,
+        )
+        if target_match:
+            target = _account_query(target_match.group(1))
+    return source, target, target_explicit
+
+
 def _bare_name(text):
     """Название получателя без организационной формы: «оплати альфа 100» → «альфа».
 
@@ -201,7 +279,7 @@ def _bare_name(text):
     head = AMOUNT_RE.sub(" ", head)
     head = re.sub(r"\d+(?:[.,]\d+)?", " ", head)
     tokens = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]{2,}", head)
-    keep = [w for w in tokens if _norm(w) not in STOPWORDS]
+    keep = [w for w in tokens if _norm(w) not in STOPWORDS and not CURRENCY_WORD_RE.match(w)]
     return " ".join(keep) or None
 
 
@@ -235,7 +313,28 @@ def parse(text):
         "account_iban": None,
         "account_hint": None,
         "account_ordinal": None,
+        "source_account_query": None,
+        "target_account_query": None,
+        "target_account_explicit": False,
     }
+
+    source_ref, target_ref, target_explicit = _account_refs(t)
+    result["source_account_query"] = source_ref
+    result["target_account_query"] = target_ref
+    result["target_account_explicit"] = target_explicit
+    legal_recipient = bool(target_ref and re.search(rf"\b(?:{LEGAL_FORMS})\b", target_ref, re.IGNORECASE))
+    between_accounts = bool(re.search(
+        r"\bмежду\s+(?:моими\s+|своими\s+)?счетами\b"
+        r"|\bсо?\s+сч[её]та\s+на\s+сч[её]т\b"
+        r"|\bс\s+одного\s+сч[её]та\s+на\s+другой\b",
+        low,
+    ))
+    internal_requested = bool(
+        (source_ref and target_ref and not legal_recipient)
+        or between_accounts
+        # Без слов «карта»/«счёт» адресат неоднозначен: это может быть контакт.
+        or (target_ref and target_explicit and not legal_recipient and re.search(r"\bперевед|перевод|перечисл", low))
+    )
 
     cp = CP_ID_RE.search(t)
     if cp:
@@ -287,6 +386,9 @@ def parse(text):
             amount_text = amount_text[:ordinal_match.start()] + " " + amount_text[ordinal_match.end():]
     if result["account_iban"]:
         amount_text = IBAN_RE.sub(" ", amount_text)
+    for reference in (source_ref, target_ref):
+        if reference and re.fullmatch(r"\d{4}", reference):
+            amount_text = re.sub(rf"\b{reference}\b", " ", amount_text, count=1)
     result["amount"] = _amount(amount_text)
     phone = PHONE_RE.search(t)
     if phone:
@@ -300,6 +402,18 @@ def parse(text):
         result["currency"] = "USD"
     elif "€" in t:
         result["currency"] = "EUR"
+    elif re.search(r"\b(?:дол+ар|бакс)\w*", low):
+        result["currency"] = "USD"
+    elif re.search(r"\bевро\b", low):
+        result["currency"] = "EUR"
+    elif re.search(r"\b(?:юан|женьминьби)\w*", low):
+        result["currency"] = "CNY"
+    elif re.search(r"\b(?:фунт|стерлинг)\w*", low):
+        result["currency"] = "GBP"
+    elif re.search(r"\bзлот\w*", low):
+        result["currency"] = "PLN"
+    elif re.search(r"\bрупи\w*", low):
+        result["currency"] = "INR"
     elif re.search(r"\bбел(?:орусск\w*)?\.?\s*руб", low):
         result["currency"] = "BYN"
     result["purpose"] = _purpose(t)
@@ -368,6 +482,12 @@ def parse(text):
         re.search(r"найди|покажи|последн", low) and re.search(r"платеж|перевод", low)
     ):
         result["intent"] = "TRANSACTIONS"
+    elif internal_requested:
+        result["intent"] = "INTERNAL_TRANSFER"
+    elif re.search(r"\bкурс\w*|котиров\w*", low) and not re.search(
+        r"перевед|перевод|перечисл|подготов|оплат|заплат|спиши", low
+    ):
+        result["intent"] = "RATES"
     elif re.search(
         r"подготов|перевед|перевод|перечисл|платеж|оплат|заплат|оплач|отправ|скинь|закин",
         low,
@@ -389,6 +509,9 @@ def parse(text):
     elif re.search(r"привет|здравств|добрый (день|вечер)|доброе утро|хай|hello|hi", low):
         result["intent"] = "GREETING"
 
+    if result["intent"] == "INTERNAL_TRANSFER":
+        result["counterparty_query"] = None
+        result["counterparty_id"] = None
     if result["intent"] in ("FIND_COUNTERPARTY", "PREPARE_PAYMENT", "DELETE_CONTACT") and not result["counterparty_query"]:
         result["counterparty_query"] = _bare_name(t)
     if result["intent"] in {"PREPARE_PAYMENT", "FIND_COUNTERPARTY"} and _norm(result["counterparty_query"]) in {"маме", "маму", "мамы"}:
@@ -403,7 +526,7 @@ def parse(text):
         unp = re.search(r"\bУНП\s*(\d{9})\b", t, re.IGNORECASE)
         if unp:
             result["counterparty_query"] = unp.group(1)
-    if result["intent"] not in {"PREPARE_PAYMENT", "REPEAT_PAYMENT", "EDIT_PAYMENT"}:
+    if result["intent"] not in {"PREPARE_PAYMENT", "REPEAT_PAYMENT", "EDIT_PAYMENT", "INTERNAL_TRANSFER"}:
         result["purpose"] = ""
 
     return result

@@ -5,6 +5,7 @@ import { Contacts } from "./components/Contacts";
 import { localRussianVoices, sortRussianVoices } from "./voice";
 import { formatMoney, Home, TransactionList } from "./components/Home";
 import { Icon, type IconName } from "./components/Icon";
+import { SberMark } from "./components/SberMark";
 import type {
   Account, AssistantPermissions, AssistantStatus, BankTransaction, Client, Payment, SpeechStatus,
 } from "./types";
@@ -431,9 +432,9 @@ export function App() {
     <div className="stage">
       <aside className="controls" aria-label="Настройки демонстрации">
         <div className="controls-head">
-          <span className="controls-kicker">Демо-стенд</span>
-          <h2>СберБизнес</h2>
-          <p>Тестовая среда для работы со счетами и платежами.</p>
+          <span className="controls-kicker">Беларусь · демо-стенд</span>
+          <h2>Сбер Бизнес</h2>
+          <p>Тестовая среда для работы со счетами, платежами и курсами НБРБ.</p>
         </div>
         {controls}
       </aside>
@@ -442,10 +443,12 @@ export function App() {
           <div className="phone-chrome" aria-hidden="true"><span /><i /></div>
           <header className="topbar">
             <div className="brand">
-              <span className="logo"><Icon name="building" /></span>
+              <span className="logo logo-sber"><SberMark /></span>
               <div>
-                <div className="brand-title">СберБизнес</div>
-                <div className="brand-sub">{sessionEnded ? "Банк для бизнеса" : client?.name ?? "Банк для бизнеса"}</div>
+                <div className="brand-title">Сбер Бизнес</div>
+                <div className="brand-sub">
+                  Беларусь · {sessionEnded ? "Банк для бизнеса" : client?.name ?? "Банк для бизнеса"}
+                </div>
               </div>
             </div>
             <div className="topbar-actions">
@@ -583,7 +586,7 @@ export function App() {
                           <span className="settings-card-icon"><Icon name="info" /></span>
                           <span className="settings-item-text">
                             <strong>О приложении</strong>
-                            <small>СберБизнес · демо-версия</small>
+                            <small>Сбер Бизнес · Беларусь · демо</small>
                           </span>
                           <span className="settings-badge">0.1</span>
                         </div>

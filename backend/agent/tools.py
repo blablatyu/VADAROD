@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from django.conf import settings
 from django.db import DatabaseError
 
+from banking import rates as rates_service
 from banking import services as banking
 from common.http import ApiError
 from payments import services as payments
@@ -91,6 +92,12 @@ def _get_counterparties(args, ctx):
     )}
 
 
+def _get_rates(args, ctx):
+    raw = args.get("currencies") or ""
+    currencies = [code.strip().upper() for code in raw.split(",") if code.strip()] or None
+    return rates_service.get_rates(currencies)
+
+
 def _validate_payment(args, ctx):
     checks, _ = payments.validate_payment(
         args["client_id"],
@@ -112,6 +119,30 @@ def _prepare_payment(args, ctx):
         args["amount"],
         args["currency"],
         args.get("recipient_iban"),
+        args.get("purpose", ""),
+    )
+    return {"draft": draft}
+
+
+def _validate_internal_transfer(args, ctx):
+    checks, _ = payments.validate_internal_transfer(
+        args["client_id"],
+        args["account_iban"],
+        args["target_account_iban"],
+        args["amount"],
+        args["currency"],
+        args.get("purpose", ""),
+    )
+    return {"valid": not any(c["level"] == "error" for c in checks), "checks": checks}
+
+
+def _prepare_internal_transfer(args, ctx):
+    draft = payments.prepare_internal_transfer(
+        args["client_id"],
+        args["account_iban"],
+        args["target_account_iban"],
+        args["amount"],
+        args["currency"],
         args.get("purpose", ""),
     )
     return {"draft": draft}
@@ -163,6 +194,10 @@ SPECS = {
         _get_counterparties, True, "Найти контрагента в справочнике",
         {"client_id": ("int", True), "query": ("str", False), "linked_only": ("bool", False)},
     ),
+    "get_rates": (
+        _get_rates, True, "Получить официальные курсы НБРБ",
+        {"currencies": ("str", False)},
+    ),
     "validate_payment": (
         _validate_payment, True, "Проверить платёж (без создания)",
         {"client_id": ("int", True), "account_iban": ("iban", True), "counterparty_id": ("str", True),
@@ -172,6 +207,16 @@ SPECS = {
         _prepare_payment, False, "Создать черновик платежа (без списания)",
         {"client_id": ("int", True), "account_iban": ("iban", True), "counterparty_id": ("str", True),
          "amount": ("str", True), "currency": ("str", True), "recipient_iban": ("iban", False), "purpose": ("str", False)},
+    ),
+    "validate_internal_transfer": (
+        _validate_internal_transfer, True, "Проверить перевод между своими счетами (без создания)",
+        {"client_id": ("int", True), "account_iban": ("iban", True), "target_account_iban": ("iban", True),
+         "amount": ("str", True), "currency": ("str", True), "purpose": ("str", False)},
+    ),
+    "prepare_internal_transfer": (
+        _prepare_internal_transfer, False, "Создать черновик перевода между своими счетами (без списания)",
+        {"client_id": ("int", True), "account_iban": ("iban", True), "target_account_iban": ("iban", True),
+         "amount": ("str", True), "currency": ("str", True), "purpose": ("str", False)},
     ),
     "get_payment_status": (
         _get_payment_status, True, "Получить статус платежа",

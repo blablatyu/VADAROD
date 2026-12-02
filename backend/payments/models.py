@@ -14,6 +14,11 @@ class PaymentStatus(models.TextChoices):
     CANCELLED = "CANCELLED", "Отменён"
 
 
+class PaymentKind(models.TextChoices):
+    EXTERNAL = "EXTERNAL", "Платёж контрагенту"
+    INTERNAL = "INTERNAL", "Между своими счетами"
+
+
 ALLOWED_TRANSITIONS = {
     PaymentStatus.DRAFT: {PaymentStatus.AWAITING_CONFIRMATION, PaymentStatus.CANCELLED},
     PaymentStatus.AWAITING_CONFIRMATION: {PaymentStatus.PROCESSING, PaymentStatus.CANCELLED},
@@ -32,12 +37,23 @@ class Payment(models.Model):
     id = models.CharField(max_length=40, primary_key=True, default=new_payment_id)
     client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="payments")
     account_iban = models.CharField(max_length=34)
-    counterparty = models.ForeignKey(Counterparty, on_delete=models.PROTECT, related_name="payments")
+    # Внутренний перевод не связан с контрагентом: получатель — собственный счёт клиента.
+    kind = models.CharField(max_length=10, choices=PaymentKind.choices, default=PaymentKind.EXTERNAL)
+    counterparty = models.ForeignKey(
+        Counterparty, on_delete=models.PROTECT, related_name="payments", null=True, blank=True,
+    )
     recipient_name = models.CharField(max_length=200)
     recipient_unp = models.CharField(max_length=20)
     recipient_iban = models.CharField(max_length=34)
     amount = models.DecimalField(max_digits=18, decimal_places=2)
     currency = models.CharField(max_length=3)
+    # Исходная сумма в валюте пользователя и зафиксированный курс НБРБ.
+    # amount/currency всегда хранят сумму списания в валюте демо-счёта.
+    source_amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    source_currency = models.CharField(max_length=3, blank=True, default="")
+    exchange_rate = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    rate_date = models.DateField(null=True, blank=True)
+    rate_source = models.CharField(max_length=20, blank=True, default="")
     purpose = models.CharField(max_length=200, blank=True, default="")
     status = models.CharField(max_length=30, choices=PaymentStatus.choices, default=PaymentStatus.DRAFT)
     idempotency_key = models.CharField(max_length=80, blank=True, null=True, unique=True)

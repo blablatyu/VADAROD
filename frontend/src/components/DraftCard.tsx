@@ -21,7 +21,8 @@ const TERMINAL = ["SUCCEEDED", "FAILED", "CANCELLED"];
 function formFromDraft(draft: Payment): DraftForm {
   return {
     account_iban: draft.account_iban,
-    amount: draft.amount,
+    // Валютный черновик редактируем в исходной валюте: сервер пересчитает сумму списания по курсу.
+    amount: draft.source_currency ? draft.source_amount ?? draft.amount : draft.amount,
     purpose: draft.purpose,
     recipient_iban: draft.recipient_iban,
   };
@@ -40,9 +41,11 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
 
   const warnings = (draft.checks ?? []).filter((c) => c.level === "warn");
   const awaiting = draft.status === "AWAITING_CONFIRMATION";
+  const internal = draft.kind === "INTERNAL";
   const lock = busy || editBusy;
+  const amountValue = draft.source_currency ? draft.source_amount ?? draft.amount : draft.amount;
   const edited = form.account_iban !== draft.account_iban
-    || form.amount !== draft.amount
+    || form.amount !== amountValue
     || form.purpose !== draft.purpose
     || form.recipient_iban !== draft.recipient_iban;
 
@@ -126,7 +129,10 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
   return (
     <section className="card draft" aria-label="Карточка платежа">
       <header className="draft-head">
-        <span className="badge-sim">Имитация</span>
+        <span className="draft-badges">
+          {internal && <span className="badge-kind">Между счетами</span>}
+          <span className="badge-sim">Имитация</span>
+        </span>
         <span className={statusClass}>{draft.status_label}</span>
       </header>
 
@@ -141,7 +147,8 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
                   <option value={form.account_iban}>{form.account_iban}</option>
                 )}
                 {accounts.map(account => (
-                  <option key={account.iban} value={account.iban}>
+                  <option key={account.iban} value={account.iban}
+                    disabled={internal && account.iban === form.recipient_iban}>
                     {account.display_name} · …{account.iban.slice(-4)} · {account.balance ? `${formatMoney(account.balance)} ${account.currency}` : "баланс не задан"}
                   </option>
                 ))}
@@ -155,21 +162,44 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
             <p className="hint">Не удалось загрузить список счетов — укажите IBAN вручную.</p>
           )}
           <label>
-            Сумма, {draft.currency}
+            Сумма, {draft.source_currency || draft.currency}
             <input value={form.amount} required inputMode="decimal" maxLength={24} disabled={lock}
               autoComplete="off" onChange={event => setForm({ ...form, amount: event.target.value })} />
           </label>
+          {draft.source_currency && (
+            <p className="hint">
+              Сумма списания пересчитывается в BYN по официальному курсу НБРБ при сохранении.
+            </p>
+          )}
           <label>
-            Счёт получателя
-            <input value={form.recipient_iban} required maxLength={34} disabled={lock}
-              autoComplete="off" spellCheck={false}
-              onChange={event => setForm({ ...form, recipient_iban: event.target.value })} />
+            {internal ? "Счёт зачисления" : "Счёт получателя"}
+            {internal && accounts && accounts.length > 0 ? (
+              <select value={form.recipient_iban} disabled={lock}
+                onChange={event => setForm({ ...form, recipient_iban: event.target.value })}>
+                {!accounts.some(account => account.iban === form.recipient_iban) && (
+                  <option value={form.recipient_iban}>{form.recipient_iban}</option>
+                )}
+                {accounts.map(account => (
+                  <option key={account.iban} value={account.iban}
+                    disabled={account.iban === form.account_iban}>
+                    {account.display_name} · …{account.iban.slice(-4)}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input value={form.recipient_iban} required maxLength={34} disabled={lock}
+                autoComplete="off" spellCheck={false}
+                onChange={event => setForm({ ...form, recipient_iban: event.target.value })} />
+            )}
           </label>
           <label>
             Назначение
             <input value={form.purpose} maxLength={200} disabled={lock} autoComplete="off"
               onChange={event => setForm({ ...form, purpose: event.target.value })} />
           </label>
+          {internal && (
+            <p className="hint">Счёт списания и зачисления должны различаться. Зачисление идёт на ваш собственный счёт.</p>
+          )}
           <p className="hint">Изменения проверяются на сервере и не списывают деньги.</p>
           {editError && <p className="check check-error" role="alert">✕ {editError}</p>}
           <div className="draft-actions">
@@ -184,18 +214,49 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
       ) : (
         <>
           <dl className="kv">
-            <dt>Получатель</dt>
-            <dd>{draft.recipient_name}</dd>
-            <dt>УНП</dt>
-            <dd>{draft.recipient_unp}</dd>
-            <dt>Сумма</dt>
-            <dd className="amount">{formatMoney(draft.amount)} {draft.currency}</dd>
-            <dt>Счёт списания</dt>
-            <dd className="mono">{draft.account_iban}</dd>
-            <dt>Счёт получателя</dt>
-            <dd className="mono">{draft.recipient_iban}</dd>
-            <dt>Назначение</dt>
-            <dd>{draft.purpose || "Не указано"}</dd>
+            {internal ? (
+              <>
+                <dt>Сумма</dt>
+                <dd className="amount">{formatMoney(draft.amount)} {draft.currency}</dd>
+                <dt>Счёт списания</dt>
+                <dd className="mono">{draft.account_iban}</dd>
+                <dt>Счёт зачисления</dt>
+                <dd>
+                  {draft.recipient_name}
+                  <br />
+                  <span className="mono">{draft.recipient_iban}</span>
+                </dd>
+                <dt>Назначение</dt>
+                <dd>{draft.purpose || "Не указано"}</dd>
+              </>
+            ) : (
+              <>
+                <dt>Получатель</dt>
+                <dd>{draft.recipient_name}</dd>
+                <dt>УНП</dt>
+                <dd>{draft.recipient_unp}</dd>
+                <dt>Сумма</dt>
+                <dd className="amount">{formatMoney(draft.amount)} {draft.currency}</dd>
+                {draft.source_currency && draft.source_amount && (
+                  <>
+                    <dt>Конвертация</dt>
+                    <dd className="draft-conversion">
+                      {formatMoney(draft.source_amount)} {draft.source_currency} → {formatMoney(draft.amount)} {draft.currency}
+                      <small>
+                        Курс {draft.rate_source || "НБРБ"} {draft.exchange_rate}
+                        {draft.rate_date ? ` на ${draft.rate_date}` : ""}
+                      </small>
+                    </dd>
+                  </>
+                )}
+                <dt>Счёт списания</dt>
+                <dd className="mono">{draft.account_iban}</dd>
+                <dt>Счёт получателя</dt>
+                <dd className="mono">{draft.recipient_iban}</dd>
+                <dt>Назначение</dt>
+                <dd>{draft.purpose || "Не указано"}</dd>
+              </>
+            )}
           </dl>
 
           {warnings.map((w) => (
@@ -218,7 +279,9 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
             </div>
           )}
           {awaiting && (
-            <p className="hint">Платёж не будет выполнен, пока вы не нажмёте «Подтвердить». Это имитация.</p>
+            <p className="hint">
+              {internal ? "Перевод" : "Платёж"} не будет выполнен, пока вы не нажмёте «Подтвердить». Это имитация.
+            </p>
           )}
         </>
       )}

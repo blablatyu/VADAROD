@@ -56,13 +56,19 @@ export type Payment = {
   status: PaymentStatus;
   status_label: string;
   client_id: number;
+  kind: "EXTERNAL" | "INTERNAL";
   account_iban: string;
-  counterparty_id: string;
+  counterparty_id: string | null;
   recipient_name: string;
   recipient_unp: string;
   recipient_iban: string;
   amount: string;
   currency: string;
+  source_amount: string | null;
+  source_currency: string;
+  exchange_rate: string | null;
+  rate_date: string | null;
+  rate_source: string;
   purpose: string;
   bank_reference: string;
   error_code: string;
@@ -71,6 +77,23 @@ export type Payment = {
   updated_at: string;
   simulated: boolean;
   checks?: Check[];
+};
+
+export type CurrencyRate = {
+  code: string;
+  name: string;
+  scale: number;
+  official_rate: string;
+  unit_rate: string;
+  rate_date: string;
+  source: string;
+};
+
+export type RatesResponse = {
+  rates: CurrencyRate[];
+  source: string;
+  fetched_at: string;
+  stale: boolean;
 };
 
 export type Step = {
@@ -136,6 +159,8 @@ export type ChatReply = {
   contact_form?: { name: string };
   contact_delete?: ContactDeleteProposal;
   reply: string;
+  reply_narration?: string;
+  reply_details?: string;
   steps: Step[];
   draft: Payment | null;
   clarification: boolean;

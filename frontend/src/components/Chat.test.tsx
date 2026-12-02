@@ -79,4 +79,66 @@ describe("Chat structured replies", () => {
     expect(screen.getByText(RAW_TEXT)).toBeInTheDocument();
     expect(screen.queryByLabelText("Остатки по счетам")).not.toBeInTheDocument();
   });
+
+  it("prefers the live narration over the template", () => {
+    const narration = "Подготовил черновик на 42,00 BYN для ООО Альфа.";
+    localStorage.setItem("demo-assistant-dialogue-20", JSON.stringify({
+      messages: [{
+        id: 1,
+        role: "assistant",
+        reply: assistantReply({ reply_narration: narration }),
+      }],
+    }));
+
+    render(<Chat {...props} />);
+
+    expect(screen.getByText(narration)).toBeInTheDocument();
+    expect(screen.queryByText(RAW_TEXT)).not.toBeInTheDocument();
+  });
+
+  it("shows narration together with insight cards", () => {
+    const narration = "На счетах в сумме 24 950,00 BYN.";
+    localStorage.setItem("demo-assistant-dialogue-20", JSON.stringify({
+      messages: [{
+        id: 1,
+        role: "assistant",
+        reply: assistantReply({
+          reply_narration: narration,
+          insights: [{
+            kind: "balances",
+            accounts: [{
+              iban: "BY02BPSB30121962750139330010", display_name: "Основной счёт",
+              balance: "24950.00", currency: "BYN", is_primary: true,
+            }],
+            total: "24950.00",
+            currency: "BYN",
+            known_count: 1,
+            unknown_count: 0,
+          }],
+        }),
+      }],
+    }));
+
+    render(<Chat {...props} />);
+
+    expect(screen.getByText(narration)).toBeInTheDocument();
+    expect(screen.getByLabelText("Остатки по счетам")).toBeInTheDocument();
+  });
+
+  it("shows the original template under the details toggle", () => {
+    const narration = "Подготовил черновик на 42,00 BYN для ООО Альфа.";
+    localStorage.setItem("demo-assistant-dialogue-20", JSON.stringify({
+      messages: [{
+        id: 1,
+        role: "assistant",
+        reply: assistantReply({ reply_narration: narration, reply_details: RAW_TEXT }),
+      }],
+    }));
+
+    render(<Chat {...props} />);
+
+    expect(screen.getByText(narration)).toBeInTheDocument();
+    expect(screen.getByText("Подробности")).toBeInTheDocument();
+    expect(screen.getByText(RAW_TEXT)).toBeInTheDocument();
+  });
 });

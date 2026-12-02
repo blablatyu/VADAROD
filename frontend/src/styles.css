@@ -365,6 +365,10 @@ button.settings-item:hover { background: var(--raised); }
 .bubble-assistant { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); border-radius: 17px 17px 17px 5px; }
 .bubble-user { align-self: flex-end; color: var(--text); background: var(--accent-soft); border-radius: 17px 17px 5px 17px; }
 .assistant-block { display: flex; flex-direction: column; gap: 8px; }
+.reply-details { align-self: flex-start; max-width: 94%; font-size: .8rem; color: var(--muted); }
+.reply-details summary { cursor: pointer; padding: 2px 0; user-select: none; }
+.reply-details summary:hover { color: var(--text); }
+.reply-details .bubble { margin-top: 6px; max-width: 100%; color: var(--text); }
 .insight-card { align-self: flex-start; width: min(100%, 360px); display: grid; gap: 10px; animation: appear .2s ease-out both; }
 .insight-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .insight-kicker { display: inline-flex; align-items: center; gap: 6px; font-size: .72rem; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); }
@@ -412,7 +416,8 @@ button.settings-item:hover { background: var(--raised); }
 .step-mark { color: var(--accent); }
 .step-error, .step-error .step-mark { color: var(--error); }
 .step-meta { font-size: .68rem; color: var(--muted); overflow-wrap: anywhere; }
-.chips, .draft-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.chips { display: flex; gap: 7px; flex-wrap: wrap; }
+.draft-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .chip { border-radius: 999px; border: 1px solid var(--border); background: var(--surface); padding: 8px 10px; font-size: .76rem; }
 .chip:hover { background: var(--raised); }
 .composer { flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 4px 0 0; }
@@ -432,6 +437,11 @@ button.settings-item:hover { background: var(--raised); }
 .payments-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 15px; }
 .payments-actions .btn { min-height: 46px; padding-inline: 8px; }
 .draft-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.draft-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.badge-kind {
+  display: inline-flex; padding: 5px 8px; color: var(--text); background: var(--raised);
+  border: 1px solid var(--border); border-radius: 999px; font-size: .65rem; font-weight: 650; white-space: nowrap;
+}
 .status { font-size: .73rem; font-weight: 650; }
 .status-awaiting_confirmation, .check-warn { color: var(--warn); }
 .status-succeeded, .check-ok { color: var(--accent); }
@@ -440,7 +450,7 @@ button.settings-item:hover { background: var(--raised); }
 .kv dt, .hint, .muted, .check-info { color: var(--muted); }
 .kv dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .check, .hint { margin: 8px 0; font-size: .78rem; }
-.draft-actions .btn { flex: 1; }
+.draft-actions .btn { width: 100%; min-width: 0; }
 .draft-edit-button { width: 100%; margin-top: 2px; color: var(--muted); }
 .draft-edit-button:hover:not(:disabled) { color: var(--text); }
 .draft-form { display: grid; gap: 8px; margin: 10px 0; }
@@ -655,6 +665,35 @@ button.settings-item:hover { background: var(--raised); }
 }
 .assistant-locked .switch-text { flex: 1; }
 .assistant-locked .settings-badge { color: var(--accent); background: var(--accent-soft); }
+.logo-sber { background: none; }
+.logo-sber svg { width: 37px; height: 37px; }
+.rates-panel {
+  margin-top: 16px; padding: 14px 16px; border: 1px solid var(--border);
+  border-radius: 20px; background: var(--surface);
+}
+.rates-panel .section-head { margin-bottom: 9px; }
+.rates-panel .section-title { font-size: .92rem; }
+.rates-date { color: var(--muted); font-size: .7rem; }
+.rates-list {
+  display: flex; gap: 7px; overflow-x: auto; list-style: none;
+  margin: 0; padding: 0 0 3px; scrollbar-width: none;
+}
+.rates-list::-webkit-scrollbar { display: none; }
+.rates-list li {
+  flex: 0 0 auto; display: flex; align-items: baseline; gap: 4px;
+  padding: 7px 10px; border-radius: 12px; background: var(--raised);
+}
+.rate-code { color: var(--accent); font-size: .66rem; font-weight: 750; letter-spacing: .04em; }
+.rates-list strong { font-size: .82rem; font-variant-numeric: tabular-nums; }
+.rates-list small { color: var(--muted); font-size: .6rem; }
+.rates-skeleton {
+  height: 36px; border-radius: 12px;
+  background: linear-gradient(90deg, var(--raised), var(--accent-soft), var(--raised));
+  background-size: 200% 100%; animation: shimmer 1.2s linear infinite;
+}
+@keyframes shimmer { to { background-position: -200% 0; } }
+.draft-conversion { display: grid; gap: 2px; }
+.draft-conversion small { color: var(--muted); font-size: .7rem; }
 @media (min-width: 720px) {
   .app {
     border: 5px solid #111416; border-radius: 53px;
