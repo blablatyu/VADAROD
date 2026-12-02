@@ -15,7 +15,7 @@ from banking.services import create_demo_contact
 from common.http import ApiError, money
 from payments.services import cancel_payment, parse_amount
 
-from . import knowledge, llm, narration, parser
+from . import knowledge, llm, narration, parser, reminders
 from .models import AgentToolEvent, ChatSession
 from .tools import run_tool
 
@@ -1368,7 +1368,7 @@ def _dispatch(session, intent):
     if kind == "DEAL_UNSUPPORTED":
         return _reply("Сделки с договорами в текущей демо-версии не реализованы. Могу подготовить обычный платёж.")
     if kind == "CALENDAR_UNSUPPORTED":
-        return _reply("Бизнес-календарь пока в плане и в демо не реализован.")
+        return _reply("Чтобы посмотреть ближайшие события, напишите «Мои напоминания».")
     if kind == "BALANCE":
         return handle_balance(session, steps, intent.get("account_hint"), intent.get("account_ordinal"))
     if kind == "RATES":
@@ -1516,6 +1516,12 @@ def _record_steps(session, result):
 
 
 def process_message(session: ChatSession, text: str):
+    # Keep reminder contents out of the model's conversation history.
+    reminder_reply = reminders.chat(session, text)
+    if reminder_reply is not None:
+        reply, suggestions = reminder_reply
+        session.save(update_fields=["memory"])
+        return {**_reply(reply), "suggestions": suggestions}
     result = _process_message(session, text)
     if not result["suggestions"] and not result.get("contact_form") and (result["clarification"] or not result["steps"]):
         result["suggestions"] = _dynamic_suggestions(session, text)

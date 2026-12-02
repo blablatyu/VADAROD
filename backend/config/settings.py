@@ -92,3 +92,7 @@ VOICE_SILERO_URL = os.environ.get("VOICE_SILERO_URL") or (
     "https://models.silero.ai/models/tts/ru/v5_6_ru.pt"
 )
 PIPER_VOICE_PATH = os.environ.get("PIPER_VOICE_PATH", "")
+
+REMINDER_SMS_URL = os.environ.get("REMINDER_SMS_URL", "")
+REMINDER_SMS_TOKEN = os.environ.get("REMINDER_SMS_TOKEN", "")
+REMINDER_SMS_RECIPIENTS = os.environ.get("REMINDER_SMS_RECIPIENTS", "")
