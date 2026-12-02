@@ -100,6 +100,7 @@ export function App() {
   const selectedClient = useRef<number | null>(null);
   const content = useRef<HTMLElement>(null);
   const settingsDialog = useRef<HTMLDialogElement>(null);
+  const assistantDialog = useRef<HTMLDialogElement>(null);
   const { theme, change: changeTheme } = useTheme();
 
   useEffect(() => {
@@ -151,6 +152,23 @@ export function App() {
     setTab("assistant");
   }
 
+  function openAssistantSettings() {
+    const dialog = assistantDialog.current;
+    const phone = dialog?.closest(".app");
+    if (!dialog || !phone || dialog.open) return;
+    const position = () => {
+      const { left, top, width, height } = phone.getBoundingClientRect();
+      dialog.style.setProperty("--phone-center-x", `${left + width / 2}px`);
+      dialog.style.setProperty("--phone-center-y", `${top + height / 2}px`);
+      dialog.style.setProperty("--phone-width", `${width}px`);
+      dialog.style.setProperty("--phone-height", `${height}px`);
+    };
+    position();
+    dialog.showModal();
+    window.addEventListener("resize", position);
+    dialog.addEventListener("close", () => window.removeEventListener("resize", position), { once: true });
+  }
+
   const assistantEnabled = clientId === null || !disabledProfiles.includes(clientId);
   function toggleAssistant() {
     if (clientId === null) return;
@@ -172,78 +190,85 @@ export function App() {
     if (voiceUri && voices.some(voice => voice.voiceURI === voiceUri)) return voiceUri;
     return speechStatus?.available && defaultServerVoice ? `server:${defaultServerVoice}` : "";
   })();
+  const assistantControls = (
+    <section className="control-group assistant-setting">
+      <button type="button" className="switch-row" role="switch" aria-checked={assistantEnabled}
+        disabled={clientId === null} onClick={toggleAssistant}>
+        <span className="switch-text">
+          <strong>ИИ-помощник</strong>
+          <small>{assistantEnabled ? "Включён" : "Выключен · обычный функционал банка"}</small>
+        </span>
+        <span className="switch-track" aria-hidden="true" />
+      </button>
+      <label className="voice-setting">
+        Голос помощника
+        <select value={selectValue}
+          disabled={!voices.length && !speechStatus?.available} onChange={(event) => {
+            setVoiceUri(event.target.value);
+            localStorage.setItem("demo-assistant-voice", event.target.value);
+          }}>
+          {!serverVoices.length && (
+            <option value="">
+              {speechStatus?.available ? `${speechStatus.label} · локально` : "Женский голос браузера (авто)"}
+            </option>
+          )}
+          {serverVoices.map(voice => (
+            <option key={voice.id} value={`server:${voice.id}`}>
+              {voice.label} · {voice.gender === "male" ? "мужской" : "женский"} · локально
+            </option>
+          ))}
+          {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
+        </select>
+      </label>
+      <details className="voice-setup">
+        <summary>{speechStatus?.available ? "Нейроголос подключён" : "Как включить нейроголос"}</summary>
+        <p>
+          {speechStatus?.available
+            ? "Silero v5: «Анна» (женский) и «Артём» (мужской). Синтез работает локально, без сети; ударения и «ё» расставляются автоматически."
+            : "Сейчас используется голос браузера. Женский и мужской нейроголоса Silero v5 включаются за три шага."}
+        </p>
+        {!speechStatus?.available && (
+          <ol>
+            <li><code>pip install -r backend/requirements-voice.txt</code></li>
+            <li><code>python backend/manage.py setup_voice</code></li>
+            <li>Перезапустить backend и обновить страницу.</li>
+          </ol>
+        )}
+        <p>
+          Модель занимает около 140 МБ и скачивается один раз. Голоса: «Анна» (<code>baya</code>) и{" "}
+          «Артём» (<code>aidar</code>); голос по умолчанию задаётся в{" "}
+          <code>backend/.env</code> параметром <code>VOICE_SILERO_SPEAKER</code>. Отключить серверный
+          синтез можно через{" "}
+          <code>VOICE_PROVIDER=browser</code>.
+        </p>
+      </details>
+      <div className="voice-setting voice-speed-setting">
+        <div className="voice-speed-label"><span>Скорость голоса</span><output>{voiceSpeedLabel}</output></div>
+        <div className="voice-speed">
+          <button type="button" className="icon-btn" aria-label="Замедлить голос" disabled={voiceSpeed === MIN_VOICE_SPEED}
+            onClick={() => setVoiceSpeed(speed => Math.max(MIN_VOICE_SPEED, speed - VOICE_SPEED_BUTTON_STEP))}>−</button>
+          <input type="range" min={MIN_VOICE_SPEED} max={MAX_VOICE_SPEED} step={1} value={voiceSpeed}
+            aria-label="Скорость голоса" aria-valuetext={voiceSpeedLabel}
+            onChange={event => setVoiceSpeed(event.target.valueAsNumber)} />
+          <button type="button" className="icon-btn" aria-label="Ускорить голос" disabled={voiceSpeed === MAX_VOICE_SPEED}
+            onClick={() => setVoiceSpeed(speed => Math.min(MAX_VOICE_SPEED, speed + VOICE_SPEED_BUTTON_STEP))}>+</button>
+        </div>
+        <div className="voice-speed-presets" role="group" aria-label="Быстрые скорости голоса">
+          {VOICE_SPEED_PRESETS.map(speed => (
+            <div className="voice-speed-preset" key={speed}>
+              <button type="button" className="chip" aria-pressed={voiceSpeed === speed}
+                aria-label={speed === 100 ? "1x Normal" : formatVoiceSpeed(speed)}
+                onClick={() => setVoiceSpeed(speed)}>{formatVoiceSpeed(speed)}</button>
+              {speed === 100 && <span aria-hidden="true">Normal</span>}
+            </div>
+          ))}
+        </div>
+      </div>
+      </section>
+  );
   const controls = (
     <>
-      <section className="control-group assistant-setting">
-        <button type="button" className="switch-row" role="switch" aria-checked={assistantEnabled}
-          disabled={clientId === null} onClick={toggleAssistant}>
-          ИИ-помощник <span aria-hidden="true" />
-        </button>
-        <label className="voice-setting">
-          Голос помощника
-          <select value={selectValue}
-            disabled={!voices.length && !speechStatus?.available} onChange={(event) => {
-              setVoiceUri(event.target.value);
-              localStorage.setItem("demo-assistant-voice", event.target.value);
-            }}>
-            {!serverVoices.length && (
-              <option value="">
-                {speechStatus?.available ? `${speechStatus.label} · локально` : "Женский голос браузера (авто)"}
-              </option>
-            )}
-            {serverVoices.map(voice => (
-              <option key={voice.id} value={`server:${voice.id}`}>
-                {voice.label} · {voice.gender === "male" ? "мужской" : "женский"} · локально
-              </option>
-            ))}
-            {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
-          </select>
-        </label>
-        <details className="voice-setup">
-          <summary>{speechStatus?.available ? "Нейроголос подключён" : "Как включить нейроголос"}</summary>
-          <p>
-            {speechStatus?.available
-              ? "Silero v5: «Анна» (женский) и «Артём» (мужской). Синтез работает локально, без сети; ударения и «ё» расставляются автоматически."
-              : "Сейчас используется голос браузера. Женский и мужской нейроголоса Silero v5 включаются за три шага."}
-          </p>
-          {!speechStatus?.available && (
-            <ol>
-              <li><code>pip install -r backend/requirements-voice.txt</code></li>
-              <li><code>python backend/manage.py setup_voice</code></li>
-              <li>Перезапустить backend и обновить страницу.</li>
-            </ol>
-          )}
-          <p>
-            Модель занимает около 140 МБ и скачивается один раз. Голоса: «Анна» (<code>baya</code>) и{" "}
-            «Артём» (<code>aidar</code>); голос по умолчанию задаётся в{" "}
-            <code>backend/.env</code> параметром <code>VOICE_SILERO_SPEAKER</code>. Отключить серверный
-            синтез можно через{" "}
-            <code>VOICE_PROVIDER=browser</code>.
-          </p>
-        </details>
-        <div className="voice-setting voice-speed-setting">
-          <div className="voice-speed-label"><span>Скорость голоса</span><output>{voiceSpeedLabel}</output></div>
-          <div className="voice-speed">
-            <button type="button" className="icon-btn" aria-label="Замедлить голос" disabled={voiceSpeed === MIN_VOICE_SPEED}
-              onClick={() => setVoiceSpeed(speed => Math.max(MIN_VOICE_SPEED, speed - VOICE_SPEED_BUTTON_STEP))}>−</button>
-            <input type="range" min={MIN_VOICE_SPEED} max={MAX_VOICE_SPEED} step={1} value={voiceSpeed}
-              aria-label="Скорость голоса" aria-valuetext={voiceSpeedLabel}
-              onChange={event => setVoiceSpeed(event.target.valueAsNumber)} />
-            <button type="button" className="icon-btn" aria-label="Ускорить голос" disabled={voiceSpeed === MAX_VOICE_SPEED}
-              onClick={() => setVoiceSpeed(speed => Math.min(MAX_VOICE_SPEED, speed + VOICE_SPEED_BUTTON_STEP))}>+</button>
-          </div>
-          <div className="voice-speed-presets" role="group" aria-label="Быстрые скорости голоса">
-            {VOICE_SPEED_PRESETS.map(speed => (
-              <div className="voice-speed-preset" key={speed}>
-                <button type="button" className="chip" aria-pressed={voiceSpeed === speed}
-                  aria-label={speed === 100 ? "1x Normal" : formatVoiceSpeed(speed)}
-                  onClick={() => setVoiceSpeed(speed)}>{formatVoiceSpeed(speed)}</button>
-                {speed === 100 && <span aria-hidden="true">Normal</span>}
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      {assistantControls}
       <section className="control-group">
         <h2 className="control-label">Оформление</h2>
         <div className="segmented" role="group" aria-label="Тема оформления">
@@ -314,6 +339,20 @@ export function App() {
             </div>
             {controls}
           </dialog>
+          <dialog className="settings-dialog assistant-dialog" ref={assistantDialog} aria-labelledby="assistant-dialog-title">
+            <div className="section-head">
+              <h2 id="assistant-dialog-title">Настройки помощника</h2>
+              <form method="dialog">
+                <button type="submit" className="icon-btn" aria-label="Закрыть настройки помощника"><Icon name="close" /></button>
+              </form>
+            </div>
+            <p className="dialog-note">
+              {assistantEnabled
+                ? "Помощник включён: задавайте вопросы голосом или текстом, готовьте и подтверждайте платежи."
+                : "Помощник выключен. Доступен обычный функционал банка: счета, операции и история платежей."}
+            </p>
+            {assistantControls}
+          </dialog>
 
           <main className="content" ref={content}>
             {clientId === null ? (
@@ -322,7 +361,8 @@ export function App() {
               <>
                 <div className="screen" hidden={tab !== "home"}>
                   <Home key={clientId} accounts={data?.accounts ?? null} transactions={data?.transactions ?? null}
-                    error={error} onOpenAssistant={openAssistant} onOpenHistory={() => setTab("history")} />
+                    error={error} onOpenAssistant={openAssistant} onOpenHistory={() => setTab("history")}
+                    assistantEnabled={assistantEnabled} onOpenAssistantSettings={openAssistantSettings} />
                 </div>
                 {tab === "history" && (
                   <div className="screen">
@@ -350,8 +390,14 @@ export function App() {
                     ? <Chat key={clientId} clientId={clientId} prompt={prompt} voiceUri={voiceUri}
                         voiceRate={voiceSpeed / 100 * NORMAL_VOICE_RATE}
                         serverVoiceAvailable={Boolean(speechStatus?.available)} onPaymentChanged={refresh} />
-                    : <div className="empty-state"><h1 className="page-title">Помощник выключен</h1>
-                        <button className="btn btn-primary" type="button" onClick={toggleAssistant}>Включить помощника</button>
+                    : <div className="assistant-off">
+                        <span className="welcome-icon"><Icon name="building" /></span>
+                        <h1 className="page-title">Обычный функционал банка</h1>
+                        <p>ИИ-помощник выключен. Счета, операции и история платежей доступны как обычно.</p>
+                        <div className="chips">
+                          <button className="btn btn-primary" type="button" onClick={toggleAssistant}>Включить помощника</button>
+                          <button className="btn btn-ghost" type="button" onClick={openAssistantSettings}>Настройки</button>
+                        </div>
                       </div>}
                 </div>
               </>

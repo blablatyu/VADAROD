@@ -5,7 +5,7 @@ type RecognitionEvent = { resultIndex: number; results: RecognitionResults };
 
 type RecognitionLike = {
   lang: string;
-  processLocally: boolean;
+  processLocally?: boolean;
   continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
@@ -28,6 +28,11 @@ export type VoiceInputHandlers = {
   onFinal: (text: string) => void;
   onError: (message: string) => void;
   onEnd: () => void;
+};
+
+export type VoiceInputSession = {
+  stop: () => void;
+  abort: () => void;
 };
 
 const MALE_VOICE = /dmitr|dmitry|pavel|aleksandr|alexandr|artem|artём|artemiy|maxim|maksim|yuri|yuriy|ruslan|aidar|eugene|evgen|mikhail|ivan|oleg|andrey|sergey|nikolay|george|german/i;
@@ -69,8 +74,13 @@ export function getRecognitionCtor(): RecognitionCtor | null {
     SpeechRecognition?: RecognitionCtor;
     webkitSpeechRecognition?: RecognitionCtor;
   };
-  const ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
-  return ctor && "processLocally" in ctor.prototype ? ctor : null;
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+/** Локальное распознавание есть только в Chromium и требует языковой пакет. */
+export function supportsLocalRecognition() {
+  const ctor = getRecognitionCtor();
+  return Boolean(ctor && "processLocally" in ctor.prototype);
 }
 
 /** Убирает слова-заполнители, которые распознавание добавляет в начало фразы. */
@@ -91,9 +101,9 @@ export function voiceErrorMessage(code: string) {
     case "no-speech":
       return "Не услышал голос. Нажмите на микрофон и повторите.";
     case "language-not-supported":
-      return "Русский язык недоступен для локального распознавания в этом браузере. Введите запрос текстом.";
+      return "Браузер не поддерживает распознавание русской речи. Введите запрос текстом или откройте сайт в Chrome.";
     case "network":
-      return "Локальное распознавание сейчас недоступно. Введите запрос текстом.";
+      return "Сервис распознавания речи недоступен. Проверьте интернет или введите запрос текстом.";
     case "aborted":
       return "";
     default:
@@ -101,48 +111,95 @@ export function voiceErrorMessage(code: string) {
   }
 }
 
-export function startVoiceInput(handlers: VoiceInputHandlers): RecognitionLike | null {
+export function startVoiceInput(handlers: VoiceInputHandlers): VoiceInputSession | null {
   const Ctor = getRecognitionCtor();
   if (!Ctor) {
-    handlers.onError("Локальный голосовой ввод недоступен в этом браузере. Введите запрос текстом.");
+    handlers.onError("Голосовой ввод недоступен в этом браузере. Введите запрос текстом.");
     return null;
   }
-  const rec = new Ctor();
-  rec.processLocally = true;
-  rec.lang = "ru-RU";
-  rec.continuous = false;
-  rec.interimResults = true;
-  rec.maxAlternatives = 1;
-  let finalText = "";
-  rec.onstart = () => handlers.onStart?.();
-  rec.onresult = (event) => {
-    let interim = "";
-    for (let index = event.resultIndex; index < event.results.length; index += 1) {
-      const result = event.results[index];
-      if (!result?.length) continue;
-      const text = result[0].transcript;
-      if (result.isFinal) finalText = `${finalText} ${text}`.trim();
-      else interim = `${interim} ${text}`.trim();
+  const Recognition = Ctor;
+  let current: RecognitionLike | null = null;
+  let session = 0;
+  let closed = false;
+
+  function launch(useLocal: boolean) {
+    const token = ++session;
+    const rec = new Recognition();
+    let restarting = false;
+    current = rec;
+    const localSupported = "processLocally" in rec || "processLocally" in Recognition.prototype;
+    if (localSupported) {
+      try {
+        rec.processLocally = useLocal;
+      } catch {
+        // Без локального режима браузер использует обычное распознавание.
+        useLocal = false;
+      }
+    } else {
+      useLocal = false;
     }
-    if (interim) handlers.onInterim?.(cleanVoiceText(interim));
-    if (finalText) {
-      const text = cleanVoiceText(finalText);
-      finalText = "";
-      if (text) handlers.onFinal(text);
+    rec.lang = "ru-RU";
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    let finalText = "";
+    rec.onstart = () => { if (token === session) handlers.onStart?.(); };
+    rec.onresult = (event) => {
+      if (token !== session) return;
+      let interim = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (!result?.length) continue;
+        const text = result[0].transcript;
+        if (result.isFinal) finalText = `${finalText} ${text}`.trim();
+        else interim = `${interim} ${text}`.trim();
+      }
+      if (interim) handlers.onInterim?.(cleanVoiceText(interim));
+      if (finalText) {
+        const text = cleanVoiceText(finalText);
+        finalText = "";
+        if (text) handlers.onFinal(text);
+      }
+    };
+    rec.onspeechend = () => { if (token === session) rec.stop(); };
+    rec.onnomatch = () => {
+      if (token === session) handlers.onError("Не разобрал фразу. Повторите чуть ближе к микрофону.");
+    };
+    rec.onerror = (event) => {
+      if (token !== session) return;
+      // Локальному режиму нужен языковой пакет: если русского нет, повторяем
+      // через обычное распознавание браузера — как работало раньше.
+      if (useLocal && (event.error === "language-not-supported" || event.error === "network")) {
+        restarting = true;
+        try { rec.abort(); } catch { /* Запись уже остановлена. */ }
+        window.setTimeout(() => {
+          if (!closed && token === session) launch(false);
+        }, 0);
+        return;
+      }
+      const message = voiceErrorMessage(event.error);
+      if (message) handlers.onError(message);
+    };
+    rec.onend = () => {
+      if (token === session && !restarting) handlers.onEnd();
+    };
+    try {
+      rec.start();
+    } catch {
+      if (useLocal) {
+        launch(false);
+        return;
+      }
+      handlers.onError("Микрофон уже занят или недоступен. Попробуйте ещё раз.");
     }
-  };
-  rec.onspeechend = () => rec.stop();
-  rec.onnomatch = () => handlers.onError("Не разобрал фразу. Повторите чуть ближе к микрофону.");
-  rec.onerror = (event) => {
-    const message = voiceErrorMessage(event.error);
-    if (message) handlers.onError(message);
-  };
-  rec.onend = handlers.onEnd;
-  try {
-    rec.start();
-  } catch {
-    handlers.onError("Микрофон уже занят или недоступен. Попробуйте ещё раз.");
-    return null;
   }
-  return rec;
+
+  launch(true);
+  return {
+    stop: () => current?.stop(),
+    abort: () => {
+      closed = true;
+      current?.abort();
+    },
+  };
 }

@@ -8,6 +8,8 @@ type Props = {
   error: string | null;
   onOpenAssistant: (prompt?: string) => void;
   onOpenHistory: () => void;
+  assistantEnabled: boolean;
+  onOpenAssistantSettings: () => void;
 };
 
 const groupDigits = new Intl.NumberFormat("ru-BY");
@@ -53,7 +55,9 @@ export function TransactionList({ transactions }: { transactions: BankTransactio
   );
 }
 
-export function Home({ accounts, transactions, error, onOpenAssistant, onOpenHistory }: Props) {
+export function Home({
+  accounts, transactions, error, onOpenAssistant, onOpenHistory, assistantEnabled, onOpenAssistantSettings,
+}: Props) {
   const [hidden, setHidden] = useState(false);
   const known = accounts?.filter((account) => account.balance !== null) ?? [];
   const total = known.length ? formatMoney(sumBalances(known)) : "—";
@@ -80,13 +84,31 @@ export function Home({ accounts, transactions, error, onOpenAssistant, onOpenHis
       </section>
 
       <div className="quick-actions">
-        <button type="button" onClick={() => onOpenAssistant("Подготовь платёж")}>
-          <span><Icon name="transfer" /></span> Новый платёж
+        <button type="button" disabled={!assistantEnabled} onClick={() => onOpenAssistant("Подготовь платёж")}>
+          <span className="quick-action-icon"><Icon name="transfer" /></span>
+          <span className="quick-action-text">
+            <strong>Новый платёж</strong>
+            <small>{assistantEnabled ? "Через помощника" : "Включите помощника"}</small>
+          </span>
         </button>
-        <button type="button" onClick={() => onOpenAssistant()}>
-          <span><Icon name="sparkle" /></span> ИИ-помощник
+        <button type="button" onClick={onOpenAssistantSettings}>
+          <span className="quick-action-icon"><Icon name="settings" /></span>
+          <span className="quick-action-text">
+            <strong>Настройка ИИ</strong>
+            <small>{assistantEnabled ? "ИИ включён" : "ИИ выключен"}</small>
+          </span>
         </button>
       </div>
+
+      {!assistantEnabled && (
+        <section className="mode-banner" aria-label="Режим работы">
+          <span className="mode-banner-icon"><Icon name="building" /></span>
+          <div>
+            <strong>Обычный функционал банка</strong>
+            <small>ИИ-помощник выключен. Счета, операции и история доступны как обычно.</small>
+          </div>
+        </section>
+      )}
 
       {!!accounts?.length && (
         <section className="account-section">
@@ -107,7 +129,7 @@ export function Home({ accounts, transactions, error, onOpenAssistant, onOpenHis
       <section className="ledger-panel" aria-label="Последние операции">
         <div className="section-head">
           <h2 className="section-title">Последние операции</h2>
-          <button type="button" onClick={onOpenHistory}>Все <Icon name="chevron" /></button>
+          <button type="button" className="section-link" onClick={onOpenHistory}>Все <Icon name="chevron" /></button>
         </div>
         <TransactionList transactions={transactions?.slice(0, 4) ?? null} />
       </section>
