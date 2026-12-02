@@ -512,7 +512,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
                 <button className="btn btn-ghost" type="button" onClick={() => void send("Отменить добавление контакта")}>Отмена</button>
               </div>
             )}
-            {m.reply.suggestions.length > 0 && (
+            {m.id === lastReply?.id && m.reply.suggestions.length > 0 && (
               <Suggestions items={m.reply.suggestions} send={send} />
             )}
           </div>

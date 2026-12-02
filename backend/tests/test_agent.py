@@ -285,6 +285,28 @@ class AgentFlowTests(TestCase):
     def _balance(self):
         return Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance
 
+    def test_unknown_contact_request_gets_contextual_suggestions(self):
+        reply = self._say("удали контакт")
+        self.assertEqual(reply["suggestions"], [
+            "Покажи контакты",
+            "Добавить контакт",
+            "Кому я могу отправить деньги?",
+        ])
+        self.assertNotIn("Оцени остаток через 14 дней", reply["suggestions"])
+
+    def test_pending_payment_suggestions_match_the_next_step(self):
+        reply = self._say("Подготовь перевод")
+        self.assertEqual(reply["suggestions"], ["Покажи контакты", "Добавить контакт", "Отменить"])
+        cancelled = self._say("Отменить")
+        self.assertIn("Прекратил", cancelled["reply"])
+        self.assertFalse(ChatSession.objects.get(pk=self.session.pk).pending)
+
+    def test_fallback_suggestions_change_between_messages(self):
+        first = self._say("непонятный запрос про кота")
+        second = self._say("расскажи про кота")
+        self.assertEqual(first["steps"], [])
+        self.assertNotEqual(first["suggestions"], second["suggestions"])
+
     def test_receipt_creates_only_a_reviewable_draft(self):
         before = self._balance()
         receipt = SimpleUploadedFile("receipt.txt", "Получатель: ООО Альфа\nИтого: 25,15 BYN\nНазначение: Бумага\n".encode())
