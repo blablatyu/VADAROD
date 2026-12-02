@@ -24,6 +24,11 @@ const paths = {
   volume: "M11 5 6 9H3v6h3l5 4zm4 4a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12",
   repeat: "m17 2 4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4m14-3v2a4 4 0 0 1-4 4H3",
   stop: "M8 8h8v8H8z",
+  bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4",
+  shield: "M12 3 5 6v5c0 4.6 2.9 7.9 7 9 4.1-1.1 7-4.4 7-9V6zM9 12l2 2 4-4",
+  document: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+  help: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm-2.2-10.5a2.2 2.2 0 1 1 3.4 1.9c-.7.4-1.2.9-1.2 1.9m0 3h.01",
+  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-9v5m0-8h.01",
 } as const;
 
 export type IconName = keyof typeof paths;
