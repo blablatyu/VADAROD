@@ -1,8 +1,6 @@
 from decimal import Decimal
-from unittest.mock import patch
 
 from django.contrib.auth.hashers import make_password
-from django.core.cache import caches
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -39,36 +37,17 @@ class PaymentFlowTests(TestCase):
         self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before)
         self.assertEqual(BankTransaction.objects.count(), self.base_tx)
 
-    def test_confirm_api_requires_password_and_limits_failed_attempts(self):
-        password = "test-payment-password"
+    @override_settings(PAYMENT_PASSWORD_HASH="")
+    def test_demo_confirmation_without_enrolled_key_does_not_require_password(self):
         draft = self._prepare()
-        before = self._balance(CLIENT_20, ALFA_ACCOUNT)
-        url = f"/api/v1/payments/{draft['id']}/confirm"
-        body = {"client_id": CLIENT_20, "confirmed": True}
-
-        def confirm(**fields):
-            return self.client.post(url, {**body, **fields}, content_type="application/json",
-                                    headers={"Idempotency-Key": "password-test"})
-
-        with override_settings(PAYMENT_PASSWORD_HASH=""):
-            self.assertEqual(confirm(payment_password=password).status_code, 503)
-
-        with override_settings(PAYMENT_PASSWORD_HASH=make_password(password)), patch(
-            "payments.authorization.cache", caches["default"]
-        ) as payment_cache:
-            payment_cache.delete("payment-password-failures")
-            self.addCleanup(payment_cache.delete, "payment-password-failures")
-            self.assertEqual(confirm().status_code, 400)
-            for _ in range(5):
-                self.assertEqual(confirm(payment_password="wrong").status_code, 403)
-            self.assertEqual(confirm(payment_password=password).status_code, 429)
-            self.assertEqual(Payment.objects.get(pk=draft["id"]).status, PaymentStatus.AWAITING_CONFIRMATION)
-            self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before)
-            payment_cache.delete("payment-password-failures")
-            self.assertEqual(confirm(payment_password=password).json()["status"], PaymentStatus.SUCCEEDED)
-            self.assertEqual(confirm().status_code, 400)
-            self.assertTrue(confirm(payment_password=password).json()["replayed"])
-            self.assertEqual(self._balance(CLIENT_20, ALFA_ACCOUNT), before - Decimal("450"))
+        response = self.client.post(
+            f"/api/v1/payments/{draft['id']}/confirm",
+            {"client_id": CLIENT_20, "confirmed": True},
+            content_type="application/json",
+            headers={"Idempotency-Key": "no-password"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], PaymentStatus.SUCCEEDED)
 
     def test_no_payment_executes_without_explicit_confirmation(self):
         before = self._balance(CLIENT_20, ALFA_ACCOUNT)

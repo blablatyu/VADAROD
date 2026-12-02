@@ -39,6 +39,7 @@ class Reminder(models.Model):
     client = models.ForeignKey(Client, on_delete=models.CASCADE)
     creation_token = models.CharField(max_length=32, unique=True)
     title = models.CharField(max_length=180)
+    category = models.CharField(max_length=7, choices=[("payment", "Платёж"), ("event", "Событие"), ("task", "Задача")], default="event")
     next_due = models.DateTimeField(db_index=True, null=True)
     interval_months = models.PositiveSmallIntegerField(default=0)
     interval_days = models.PositiveSmallIntegerField(default=0)
