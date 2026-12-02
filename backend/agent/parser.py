@@ -433,8 +433,15 @@ def parse(text):
             " ", result["purpose"], flags=re.IGNORECASE,
         ).strip(" .,!?;:—–-")[:200]
     days = re.search(r"(\d+)\s*(дн|day)", low)
+    weeks = re.search(r"\b(\d+)\s*недел\w*", low)
+    months = re.search(r"\b(\d+)\s*месяц\w*", low)
     if days:
         result["days"] = int(days.group(1))
+    elif weeks:
+        result["days"] = int(weeks.group(1)) * 7
+    elif months:
+        count = int(months.group(1))
+        result["days"] = 365 if count == 12 else count * 30
     elif "неделю" in low or "недел" in low:
         result["days"] = 7
     elif re.search(r"\b(?:год|12 месяцев)\b", low):

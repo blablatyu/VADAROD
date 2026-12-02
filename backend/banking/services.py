@@ -109,7 +109,7 @@ def update_account_settings(client_id, iban, name=None, is_primary=None):
 
 
 def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=None, direction=None,
-                      transaction_id=None, exact_counterparty=False):
+                      transaction_id=None, exact_counterparty=False, transfers_only=False):
     get_client(client_id)
     if settings.MOCK_BANK_READ_MODE == "error":
         raise ApiError("BANK_READ_UNAVAILABLE", "Демо-банк временно не может открыть историю.", 500)
@@ -124,6 +124,9 @@ def list_transactions(client_id, date_from=None, date_to=None, limit=50, query=N
         qs = qs.filter(counterparty_name=query) if exact_counterparty else qs.filter(counterparty_name__icontains=query)
     if direction:
         qs = qs.filter(direction=direction)
+    if transfers_only:
+        # Импортированные платёжные документы имеют числовой номер и не имеют payment_id.
+        qs = qs.filter(~Q(payment_id="") | Q(doc_no__regex=r"^[0-9]+$", direction="OUT"))
     return [
         {
             "id": t.id,

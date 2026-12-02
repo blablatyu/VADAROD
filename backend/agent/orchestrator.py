@@ -4,6 +4,7 @@
 """
 
 import re
+from datetime import date
 from random import choice
 from decimal import Decimal
 
@@ -483,16 +484,47 @@ def _operations_label(count):
     return "операций"
 
 
+_REPORT_DATE = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})"
+_REPORT_RANGE = re.compile(rf"\bс\s+({_REPORT_DATE})\s+(?:по|до)\s+({_REPORT_DATE})\b")
+_REPORT_CATEGORY = re.compile(r"\b(?:поступлен|пополнен|списан|расход|перевод|операци|транзакц|платеж)\w*")
+
+
+def _report_intent(text, rules):
+    period = _REPORT_RANGE.search(text)
+    if period:
+        return {"days": None, "report_period": period.groups()}
+    return {"days": rules["days"], "report_period": None}
+
+
 def handle_summary(session, intent, steps):
-    days = intent["days"] or 30
-    step = run_tool("get_transactions", {"client_id": session.client_id, "days": days, "limit": 200}, "Сверяю поступления и расходы")
+    args = {"client_id": session.client_id, "limit": 200}
+    period = intent.get("report_period")
+    if period:
+        try:
+            start, end = (
+                date.fromisoformat(value) if "-" in value else date(*map(int, reversed(value.split("."))))
+                for value in period
+            )
+        except ValueError:
+            return _reply("Проверьте даты. Пример: с 01.11.2026 по 24.11.2026.")
+        if start > end:
+            return _reply("Начальная дата должна быть не позже конечной.")
+        args.update(date_from=start.isoformat(), date_to=end.isoformat())
+    else:
+        args["days"] = intent["days"] if intent["days"] is not None else 30
+    category = intent.get("report_category")
+    if intent.get("report_direction"):
+        args["direction"] = intent["report_direction"]
+    if category == "TRANSFERS":
+        args["transfers_only"] = True
+    step = run_tool("get_transactions", args, "Читаю операции для отчёта")
     steps.append(step)
     if not _ok(step):
         return _reply(f"Не удалось построить сводку. {step['error']}", steps)
     result = step["result"]
     rows = result["transactions"]
     if not rows:
-        return _reply("За этот период операций нет. Попробуйте увеличить период.", steps)
+        return _reply(f"С {result['date_from']} по {result['date_to']} подходящих операций нет. Попробуйте изменить период.", steps)
     if len(rows) == 200:
         return _reply("Для сводки выбрано слишком много операций. Укажите более короткий период.", steps)
     incoming = sum(Decimal(row["amount"]) for row in rows if row["direction"] == "IN")
@@ -515,13 +547,31 @@ def handle_summary(session, intent, steps):
             "date": largest["date"],
         } if largest else None,
     }
-    return _reply(
-        f"Сводка с {result['date_from']} по {result['date_to']} · {len(rows)} {_operations_label(len(rows))}\n\n"
+    title = {"IN": "Поступления", "OUT": "Списания", "TRANSFERS": "Исполненные переводы"}.get(category, "Сводка")
+    details = ""
+    if intent.get("report_details"):
+        lines = [
+            f"• {row['date']} · {'+' if row['direction'] == 'IN' else '−'}{row['amount']} {currency} · "
+            f"{row['counterparty']}" + (f" · {row['purpose']}" if row["purpose"] else "")
+            for row in rows[:20]
+        ]
+        details = "\n\n" + "\n".join(lines)
+        if len(rows) > 20:
+            details += f"\nПоказаны 20 последних из {len(rows)}. Итоги включают все найденные операции."
+    response = _reply(
+        f"{title} с {result['date_from']} по {result['date_to']} · {len(rows)} {_operations_label(len(rows))}\n\n"
         f"Поступления: {money(incoming)} {currency}\nРасходы: {money(outgoing)} {currency}\n"
-        f"Разница: {money(incoming - outgoing)} {currency}{largest_line}\n\nПо истории исполненных операций демо-банка.",
+        f"Разница: {money(incoming - outgoing)} {currency}{largest_line}{details}\n\n"
+        "По истории исполненных операций демо-банка."
+        + (" Учтены исполненные платежи приложения и импортированные платёжные документы." if category == "TRANSFERS" else ""),
         steps,
         insights=[insight],
     )
+    if details:
+        response["reply_details"] = f"{title}{details}"
+        if category == "TRANSFERS":
+            response["reply_details"] += "\n\nУчтены исполненные платежи приложения и импортированные платёжные документы."
+    return response
 
 
 def handle_repeat(session, intent, steps):
@@ -1600,10 +1650,22 @@ def _process_message(session: ChatSession, text: str):
         rules["intent"] = faq
     intent = rules
     recent = session.memory.get("turns", [])[-8:]
-    summary_requested = re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized)
+    report_heading = re.search(r"\b(?:отчет|список|сводк\w*)\b", normalized)
+    report_subject = _REPORT_CATEGORY.search(normalized)
+    report_list = bool(report_heading and report_subject or re.match(r"^(?:(?:сделай|составь|покажи) )?отчет (?:за|с) ", normalized) or re.match(
+        r"^(?:покажи(?:те)?|выведи(?:те)?|перечисли(?:те)?)(?: мне)?\s+"
+        r"(?:все\s+|мои\s+|входящие\s+|исходящие\s+|исполненные\s+)*"
+        r"(?:поступлен|пополнен|списан|расход|переводы|платежи)\w*\b",
+        normalized,
+    ))
+    if rules["intent"] == "LIST_PAYMENTS" and rules["days"] is None and not _REPORT_RANGE.search(normalized):
+        report_list = report_list and bool(re.search(r"\b(?:отчет|сводк\w*|исполненн\w*)\b", normalized))
+    summary_requested = report_list or re.search(r"сводк|оборот|сколько (?:мы |я )?(?:потрат|израсход|получил|поступило|ушло)", normalized)
     previous_period = session.memory.get("last_period_intent")
-    period_follow_up = previous_period and not pending and re.fullmatch(
-        r"(?:а )?за (?:последни[ей] )?(?:\d+\s*(?:день|дня|дней)|неделю|месяц|год|12 месяцев)", normalized
+    period_follow_up = previous_period and not pending and (
+        re.fullmatch(r"(?:а )?за (?:последн\w* )?(?:\w+(?: \w+)* (?:день|дня|дней|недел\w*|месяц\w*)|неделю|месяц|год)", normalized)
+        and rules["days"] is not None
+        or previous_period["intent"] == "SUMMARY" and _REPORT_RANGE.fullmatch(normalized.removeprefix("а "))
     )
     small_talk = re.fullmatch(r"привет|приветствую|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро", normalized)
     other_topic = re.match(
@@ -1623,12 +1685,12 @@ def _process_message(session: ChatSession, text: str):
     )
     if not (explicit_bank_request or small_talk or pending_detail):
         return _reply(OUT_OF_SCOPE_TEXT)
-    known_local_workflow = rules["intent"] in {
+    known_local_workflow = summary_requested or period_follow_up or rules["intent"] in {
         "REPEAT_PAYMENT", "EXPLAIN", "WHY_REJECTED", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS",
         "INTERNAL_TRANSFER",
     } or bool(rules.get("account_hint")) or bool(rules.get("account_ordinal")) or (
         settings.LLM_PROVIDER == "llama.cpp"
-        and (rules["intent"] != "UNKNOWN" or summary_requested or period_follow_up)
+        and rules["intent"] != "UNKNOWN"
     )
     named_transfer = rules["intent"] == "PREPARE_PAYMENT" and bool(_transaction_query(rules)) and _BANKING_TERMS.search(normalized)
     if llm.configured() and explicit_bank_request and not (faq or named_transfer or known_local_workflow or pending_detail):
@@ -1638,14 +1700,18 @@ def _process_message(session: ChatSession, text: str):
         except llm.ModelUnavailable:
             mode = "llm-fallback"
     if summary_requested:
-        intent["intent"] = "SUMMARY"
-        if rules["days"] is not None:
-            intent["days"] = rules["days"]
-    if period_follow_up:
-        days = rules["days"]
-        if days:
-            intent = {**previous_period, "days": days}
-    if rules["intent"] in {
+        incoming = re.search(r"\b(?:поступлен|пополнен|входящ)\w*", normalized)
+        outgoing = re.search(r"\b(?:списан|расход|исходящ)\w*", normalized)
+        transfers = re.search(r"\b(?:перевод|платеж)\w*", normalized)
+        category = "TRANSFERS" if transfers else None
+        direction = "IN" if incoming and not outgoing else "OUT" if outgoing and not incoming else None
+        intent = {
+            **rules, **_report_intent(normalized, rules), "intent": "SUMMARY",
+            "report_category": category or direction, "report_direction": direction, "report_details": report_list,
+        }
+    elif period_follow_up:
+        intent = {**previous_period, **_report_intent(normalized, rules)}
+    elif rules["intent"] in {
         "CONTACTS", "HELP", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS", "INTERNAL_TRANSFER",
     } or parser.PHONE_RE.search(text) or (
         rules["intent"] == "PREPARE_PAYMENT" and intent["intent"] != "PREPARE_PAYMENT"
