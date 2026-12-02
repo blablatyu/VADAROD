@@ -68,7 +68,8 @@ VOICE_PROVIDER = os.environ.get("VOICE_PROVIDER", "auto")
 VOICE_SILERO_MODEL = os.environ.get("VOICE_SILERO_MODEL") or str(
     BASE_DIR / "data" / "voices" / "v5_6_ru.pt"
 )
-VOICE_SILERO_SPEAKER = os.environ.get("VOICE_SILERO_SPEAKER") or "aidar"
+# Голоса Silero v5: baya — Анна (женский), aidar — Артём (мужской).
+VOICE_SILERO_SPEAKER = os.environ.get("VOICE_SILERO_SPEAKER") or "baya"
 VOICE_SILERO_RATE = int(os.environ.get("VOICE_SILERO_RATE") or "48000")
 VOICE_SILERO_URL = os.environ.get("VOICE_SILERO_URL") or (
     "https://models.silero.ai/models/tts/ru/v5_6_ru.pt"

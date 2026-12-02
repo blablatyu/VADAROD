@@ -85,7 +85,7 @@ export function App() {
   useEffect(() => {
     api.speechStatus()
       .then(setSpeechStatus)
-      .catch(() => setSpeechStatus({ available: false, engine: null, label: "", speaker: "" }));
+      .catch(() => setSpeechStatus({ available: false, engine: null, label: "", speaker: "", voices: [] }));
   }, []);
   const [disabledProfiles, setDisabledProfiles] = useState<number[]>(() => {
     try {
@@ -163,6 +163,15 @@ export function App() {
   const client = clients.find((candidate) => candidate.id === clientId);
   const data = overview?.clientId === clientId ? overview : null;
   const activeTab = TABS.findIndex((item) => item.id === (tab === "contacts" ? "payments" : tab));
+  const serverVoices = speechStatus?.voices ?? [];
+  const defaultServerVoice = speechStatus?.speaker || serverVoices[0]?.id || "";
+  const selectValue = (() => {
+    if (voiceUri.startsWith("server:")) {
+      return serverVoices.some(voice => `server:${voice.id}` === voiceUri) ? voiceUri : "";
+    }
+    if (voiceUri && voices.some(voice => voice.voiceURI === voiceUri)) return voiceUri;
+    return speechStatus?.available && defaultServerVoice ? `server:${defaultServerVoice}` : "";
+  })();
   const controls = (
     <>
       <section className="control-group assistant-setting">
@@ -172,14 +181,21 @@ export function App() {
         </button>
         <label className="voice-setting">
           Голос помощника
-          <select value={voices.some(voice => voice.voiceURI === voiceUri) ? voiceUri : ""}
+          <select value={selectValue}
             disabled={!voices.length && !speechStatus?.available} onChange={(event) => {
               setVoiceUri(event.target.value);
               localStorage.setItem("demo-assistant-voice", event.target.value);
             }}>
-            <option value="">
-              {speechStatus?.available ? `${speechStatus.label} · локально` : "Мужской голос браузера (авто)"}
-            </option>
+            {!serverVoices.length && (
+              <option value="">
+                {speechStatus?.available ? `${speechStatus.label} · локально` : "Женский голос браузера (авто)"}
+              </option>
+            )}
+            {serverVoices.map(voice => (
+              <option key={voice.id} value={`server:${voice.id}`}>
+                {voice.label} · {voice.gender === "male" ? "мужской" : "женский"} · локально
+              </option>
+            ))}
             {voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
           </select>
         </label>
@@ -187,8 +203,8 @@ export function App() {
           <summary>{speechStatus?.available ? "Нейроголос подключён" : "Как включить нейроголос"}</summary>
           <p>
             {speechStatus?.available
-              ? `${speechStatus.label}: синтез работает локально, без сети. Ударения и «ё» расставляются автоматически.`
-              : "Сейчас используется голос браузера. Мужской нейроголос Silero v5 включается за три шага."}
+              ? "Silero v5: «Анна» (женский) и «Артём» (мужской). Синтез работает локально, без сети; ударения и «ё» расставляются автоматически."
+              : "Сейчас используется голос браузера. Женский и мужской нейроголоса Silero v5 включаются за три шага."}
           </p>
           {!speechStatus?.available && (
             <ol>
@@ -198,9 +214,10 @@ export function App() {
             </ol>
           )}
           <p>
-            Модель занимает около 140 МБ и скачивается один раз. Голос выбирается в{" "}
-            <code>backend/.env</code> параметром <code>VOICE_SILERO_SPEAKER</code>{" "}
-            (<code>aidar</code>, <code>eugene</code>), отключить серверный синтез можно через{" "}
+            Модель занимает около 140 МБ и скачивается один раз. Голоса: «Анна» (<code>baya</code>) и{" "}
+            «Артём» (<code>aidar</code>); голос по умолчанию задаётся в{" "}
+            <code>backend/.env</code> параметром <code>VOICE_SILERO_SPEAKER</code>. Отключить серверный
+            синтез можно через{" "}
             <code>VOICE_PROVIDER=browser</code>.
           </p>
         </details>

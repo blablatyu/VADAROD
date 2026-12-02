@@ -54,10 +54,10 @@ export const api = {
     request<Account>(`/v1/accounts/${encodeURIComponent(iban)}/balance?client_id=${clientId}`, {
       method: "PATCH", body: JSON.stringify({ balance }),
     }),
-  speech: async (text: string, signal: AbortSignal) => {
+  speech: async (text: string, signal: AbortSignal, speaker?: string) => {
     const response = await fetch("/api/v1/chat/speech", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }), signal,
+      body: JSON.stringify(speaker ? { text, speaker } : { text }), signal,
     });
     if (!response.ok) throw new Error("Local speech unavailable");
     return response.blob();

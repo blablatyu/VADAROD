@@ -90,7 +90,11 @@ def speech_status(request):
 
 @api(["POST"])
 def speak(request):
-    text = require_str(json_body(request), "text", max_length=4000)
-    response = HttpResponse(speech.synthesize(text), content_type="audio/wav")
+    data = json_body(request)
+    text = require_str(data, "text", max_length=4000)
+    speaker = data.get("speaker")
+    if speaker is not None and not isinstance(speaker, str):
+        raise ApiError("VOICE_SPEAKER_UNKNOWN", "Такой голос недоступен.", 400)
+    response = HttpResponse(speech.synthesize(text, speaker=speaker), content_type="audio/wav")
     response["Cache-Control"] = "no-store"
     return response

@@ -1,10 +1,17 @@
 export type Client = { id: number; name: string };
 
+export type SpeechVoice = {
+  id: string;
+  label: string;
+  gender: "male" | "female";
+};
+
 export type SpeechStatus = {
   available: boolean;
   engine: "silero" | "piper" | null;
   label: string;
   speaker: string;
+  voices: SpeechVoice[];
 };
 
 export type Account = {

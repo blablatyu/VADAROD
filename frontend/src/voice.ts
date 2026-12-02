@@ -41,10 +41,10 @@ export function isMaleRussianVoice(name: string) {
   return MALE_VOICE.test(name) && !FEMALE_VOICE.test(name);
 }
 
-/** Мужские голоса выше женских: помощник по умолчанию говорит мужским голосом. */
+/** Женские голоса выше мужских: помощник по умолчанию говорит женским голосом. */
 export function sortRussianVoices<T extends { name: string }>(voices: T[]): T[] {
   return [...voices].sort((left, right) => {
-    const score = (name: string) => (isMaleRussianVoice(name) ? 0 : FEMALE_VOICE.test(name) ? 2 : 1);
+    const score = (name: string) => (FEMALE_VOICE.test(name) ? 0 : isMaleRussianVoice(name) ? 2 : 1);
     return score(left.name) - score(right.name) || left.name.localeCompare(right.name, "ru");
   });
 }
@@ -52,10 +52,14 @@ export function sortRussianVoices<T extends { name: string }>(voices: T[]): T[] 
 export function pickRussianVoice<T extends { name: string; voiceURI: string; default: boolean }>(
   voices: T[],
   voiceUri: string,
+  gender: "male" | "female" = "female",
 ): T | undefined {
   const exact = voices.find(voice => voice.voiceURI === voiceUri);
   if (exact) return exact;
-  return voices.find(voice => isMaleRussianVoice(voice.name))
+  const preferred = gender === "male"
+    ? voices.find(voice => isMaleRussianVoice(voice.name))
+    : voices.find(voice => FEMALE_VOICE.test(voice.name));
+  return preferred
     ?? voices.find(voice => voice.default)
     ?? voices[0];
 }
