@@ -8,7 +8,7 @@ import { Icon, type IconName } from "./components/Icon";
 import type { Account, BankTransaction, Client, Payment, SpeechStatus } from "./types";
 
 type Tab = "home" | "history" | "payments" | "assistant" | "contacts" | "settings";
-type SettingsSection = "assistant" | "bank" | "appearance";
+type SettingsSection = "assistant" | "appearance";
 type Theme = "system" | "light" | "dark";
 type Overview = {
   clientId: number;
@@ -399,13 +399,11 @@ export function App() {
                           <Icon name="back" />
                         </button>
                         <h1 className="page-title">
-                          {settingsSection === "assistant" ? "Настройка ИИ"
-                            : settingsSection === "bank" ? "Банк и профиль" : "Оформление"}
+                          {settingsSection === "assistant" ? "Настройка ИИ" : "Оформление"}
                         </h1>
                       </div>
                       <section className="settings-card">
                         {settingsSection === "assistant" && assistantControls}
-                        {settingsSection === "bank" && <>{profileControls}{demoControls}</>}
                         {settingsSection === "appearance" && themeControls}
                       </section>
                     </div>
@@ -421,14 +419,6 @@ export function App() {
                           </span>
                           <span className={`settings-state ${assistantEnabled ? "is-on" : ""}`}>
                             {assistantEnabled ? "Вкл." : "Выкл."}
-                          </span>
-                          <Icon name="chevron" />
-                        </button>
-                        <button className="settings-item" type="button" onClick={() => setSettingsSection("bank")}>
-                          <span className="settings-card-icon"><Icon name="building" /></span>
-                          <span className="settings-item-text">
-                            <strong>Банк и профиль</strong>
-                            <small>{client?.name ?? "Демо-профиль"} · счета и демо-данные</small>
                           </span>
                           <Icon name="chevron" />
                         </button>
