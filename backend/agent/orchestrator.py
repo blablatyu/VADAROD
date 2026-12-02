@@ -18,16 +18,53 @@ from . import knowledge, llm, parser
 from .models import AgentToolEvent, ChatSession
 from .tools import run_tool
 
-SUGGESTIONS = [
-    "Что ты умеешь?",
-    "Кому я могу отправить деньги?",
-    "Список моих контактов",
-    "Сколько денег на счетах?",
-    "Найди последнюю операцию с ООО Альфа",
-    "Оцени остаток через 14 дней",
-    "Найди реквизиты ООО Альфа",
-    "Подготовь платёж ООО Альфа на 450 BYN за канцтовары",
-]
+_SUGGESTION_GROUPS = (
+    (re.compile(r"контакт|получател|контрагент|кому|справочник"), (
+        "Покажи контакты",
+        "Добавить контакт",
+        "Кому я могу отправить деньги?",
+    )),
+    (re.compile(r"реквизит|унп|iban"), (
+        "Найди реквизиты ООО Альфа",
+        "Покажи контакты",
+        "Подготовь перевод",
+    )),
+    (re.compile(r"прогноз|через \d+ дн|хватит ли"), (
+        "Оцени остаток через 14 дней",
+        "Покажи последние операции",
+        "Сделай сводку за месяц",
+    )),
+    (re.compile(r"статус|исполнен|отклон|прош[её]л"), (
+        "Статус последнего платежа",
+        "Покажи последние операции",
+        "Подготовь перевод",
+    )),
+    (re.compile(r"сводк|оборот|потрат|расход|доход|прибыл"), (
+        "Сделай сводку за месяц",
+        "Покажи последние операции",
+        "Оцени остаток через 14 дней",
+    )),
+    (re.compile(r"операц|истори|транзакц|выписк|списан|поступлен"), (
+        "Покажи последние операции",
+        "Найди последнюю операцию с ООО Альфа",
+        "Сделай сводку за месяц",
+    )),
+    (re.compile(r"перевод|перевест|перечисл|оплат|платеж|заплат"), (
+        "Подготовь перевод",
+        "Покажи контакты",
+        "Сколько денег на счетах?",
+    )),
+    (re.compile(r"баланс|остат|счет|деньг|денег|средств"), (
+        "Сколько денег на счетах?",
+        "Покажи последние операции",
+        "Оцени остаток через 14 дней",
+    )),
+)
+_DEFAULT_SUGGESTIONS = (
+    ("Сколько денег на счетах?", "Покажи последние операции", "Подготовь перевод"),
+    ("Кому я могу отправить деньги?", "Покажи контакты", "Оцени остаток через 14 дней"),
+    ("Что ты умеешь?", "Найди реквизиты ООО Альфа", "Сделай сводку за месяц"),
+)
 
 GREETING_TEXT = (
     "Здравствуйте! Я демо-помощник бизнес-банка. Могу показать остатки и операции, "
@@ -46,10 +83,31 @@ def _reply(text, steps=None, draft=None, clarification=False, error=None):
         "draft": draft,
         "clarification": clarification,
         "error": error,
-        "suggestions": SUGGESTIONS if clarification or not steps else [],
+        "suggestions": [],
         "mode": "demo-rules",
         "llm_configured": llm.configured(),
     }
+
+
+def _dynamic_suggestions(session, text):
+    """Подсказки под текущий запрос и состояние диалога, а не общий список."""
+    pending = session.pending or {}
+    awaiting = pending.get("_awaiting")
+    if pending.get("intent") in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"} and awaiting:
+        options = {
+            "recipient": ["Покажи контакты", "Добавить контакт", "Отменить"],
+            "amount": ["100 BYN", "Отменить"],
+            "purpose": ["за канцтовары", "Отменить"],
+            "iban": ["Покажи контакты", "Отменить"],
+        }
+        if awaiting in options:
+            return options[awaiting]
+    normalized = parser._norm(text)
+    for pattern, items in _SUGGESTION_GROUPS:
+        if pattern.search(normalized):
+            return list(items)
+    turns = (session.memory or {}).get("turns", [])
+    return list(_DEFAULT_SUGGESTIONS[len(turns) % len(_DEFAULT_SUGGESTIONS)])
 
 
 def _ok(step):
@@ -632,6 +690,8 @@ def _record_steps(session, result):
 
 def process_message(session: ChatSession, text: str):
     result = _process_message(session, text)
+    if not result["suggestions"] and not result.get("contact_form") and (result["clarification"] or not result["steps"]):
+        result["suggestions"] = _dynamic_suggestions(session, text)
     _record_steps(session, result)
     turns = session.memory.get("turns", [])
     session.memory["turns"] = [*turns, {"user": text[:1000], "assistant": result["reply"][:1200]}][-40:]
@@ -735,7 +795,7 @@ def _process_message(session: ChatSession, text: str):
         )))
     if normalized in {"подтвердить", "подтвердить платеж", "подтверждаю", "отправляй"}:
         return _reply("Проверьте получателя и сумму и нажмите «Подтвердить» в карточке черновика.")
-    if normalized in {"да", "нет", "отмена", "отмени"} and (session.pending or session.last_payment_id):
+    if normalized in {"да", "нет", "отмена", "отмени", "отменить", "отмените"} and (session.pending or session.last_payment_id):
         if normalized != "да":
             if session.pending:
                 session.pending = {}
