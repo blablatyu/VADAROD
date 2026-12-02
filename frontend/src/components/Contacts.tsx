@@ -25,7 +25,9 @@ export function ContactForm({ name = "", accountOnly = false, onSave }: {
           onChange={event => setFields({ ...fields, unp: event.target.value })} /></label>
       </>}
       <label>Демо-IBAN<input required maxLength={42} value={fields.iban}
+        placeholder="BY00BPSB00000000000000000000" autoComplete="off" spellCheck={false}
         onChange={event => setFields({ ...fields, iban: event.target.value })} /></label>
+      <p className="hint">28 символов, начинается с BY. Например: BY12BPSB30121962750177776666.</p>
       {error && <p role="alert" className="check-error">{error}</p>}
       <button type="submit" className="btn btn-primary" disabled={busy}>{accountOnly ? "Сохранить счёт" : "Сохранить контакт"}</button>
     </form>

@@ -108,7 +108,10 @@ def _demo_phone(counterparty_id):
 
 def create_demo_contact(client_id, name, unp, iban):
     if not 2 <= len(name) <= 120 or not re.fullmatch(r"[0-9]{9}", unp) or not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
-        raise ApiError("INVALID_CONTACT", "Укажите имя, УНП из девяти цифр и белорусский IBAN из 28 символов.")
+        raise ApiError(
+            "INVALID_CONTACT",
+            "Укажите имя, УНП из девяти цифр и белорусский IBAN из 28 символов, начинающийся с BY.",
+        )
     client = get_client(client_id)
     existing = CounterpartyAccount.objects.select_related("counterparty").filter(iban=iban).first()
     if existing is not None:
@@ -143,7 +146,7 @@ def recipient_accounts(counterparty, client_id):
 
 def add_demo_contact_account(client_id, contact_id, iban):
     if not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
-        raise ApiError("INVALID_CONTACT", "Введите белорусский демо-IBAN из 28 символов.")
+        raise ApiError("INVALID_CONTACT", "Введите белорусский демо-IBAN из 28 символов, начинающийся с BY.")
     contact = get_client(client_id).counterparties.filter(pk=contact_id).first()
     if contact is None:
         raise ApiError("CONTACT_NOT_FOUND", "Контакт не найден в справочнике профиля.", 404)
