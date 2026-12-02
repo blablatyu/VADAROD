@@ -68,10 +68,11 @@ describe("DraftCard", () => {
     const confirm = vi.spyOn(api, "confirm");
     render(<DraftCard clientId={20} draft={draft} onUpdate={() => {}} />);
     const button = await screen.findByRole("button", { name: "Подключить ключ доступа" });
-    expect(button).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Пароль платежей"), { target: { value: "private-test-password" } });
     fireEvent.click(button);
-    expect(await screen.findByText(/подтвердите подпись платежа на устройстве/)).toBeInTheDocument();
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Пароль для подключения ключа"), { target: { value: "private-test-password" } });
+    fireEvent.click(button);
+    expect(await screen.findByText(/Подтвердите подпись платежа на устройстве/)).toBeInTheDocument();
     expect(enroll).toHaveBeenCalledWith("private-test-password");
     expect(confirm).not.toHaveBeenCalled();
   });
@@ -98,17 +99,15 @@ describe("DraftCard", () => {
       .mockResolvedValue({ ...draft, status: "SUCCEEDED", status_label: "Исполнен (имитация)", bank_reference: "SIM-1" });
     const onUpdate = vi.fn();
     render(<DraftCard clientId={20} draft={draft} onUpdate={onUpdate} />);
-    expect(screen.getByRole("button", { name: "Подтвердить" })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Пароль платежей"), { target: { value: "private-test-password" } });
+    expect(screen.queryByLabelText(/Пароль/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
     await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
     expect(confirm).toHaveBeenCalledTimes(1);
-    const [clientId, id, key, password] = confirm.mock.calls[0];
+    const [clientId, id, key, updatedAt] = confirm.mock.calls[0];
     expect(clientId).toBe(20);
     expect(id).toBe(draft.id);
     expect(key).toMatch(/^idem_[0-9a-f]+$/);
-    expect(password).toBe("private-test-password");
-    expect(screen.getByLabelText("Пароль платежей")).toHaveValue("");
+    expect(updatedAt).toBe(draft.updated_at);
     expect(onUpdate.mock.calls[0][0].status).toBe("SUCCEEDED");
   });
 

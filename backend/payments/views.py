@@ -132,8 +132,6 @@ def payment_signature_options(request, payment_id):
 def confirm(request, payment_id):
     body = json_body(request)
     key = request.headers.get("Idempotency-Key", "").strip()
-    if body.get("confirmed") is True:
-        verify_payment_password(body.get("payment_password"))
     return ok(
         services.confirm_payment(
             payment_id,

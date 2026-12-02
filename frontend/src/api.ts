@@ -110,7 +110,7 @@ export const api = {
       method: "POST", body: JSON.stringify({ token, credential }),
     });
   },
-  confirm: async (clientId: number, id: string, idempotencyKey: string, password: string, updatedAt: string) => {
+  confirm: async (clientId: number, id: string, idempotencyKey: string, updatedAt: string) => {
     const challenge = await request<
       { required: false } | { required: true; token: string; options: PublicKeyCredentialRequestOptionsJSON }
     >(`/v1/payments/${id}/signature-options`, {
@@ -125,7 +125,7 @@ export const api = {
     return request<Payment>(`/v1/payments/${id}/confirm`, {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({ client_id: clientId, confirmed: true, payment_password: password, passkey_proof: proof }),
+      body: JSON.stringify({ client_id: clientId, confirmed: true, passkey_proof: proof }),
     });
   },
   cancel: (clientId: number, id: string) =>

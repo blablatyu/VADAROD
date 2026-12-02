@@ -71,7 +71,7 @@ class PaymentPasskeyTests(TestCase):
 
     def confirm(self, **fields):
         return self.post(self.base + "/confirm", {
-            "client_id": 20, "confirmed": True, "payment_password": PASSWORD, **fields,
+            "client_id": 20, "confirmed": True, **fields,
         }, **{"Idempotency-Key": "test-key"})
 
     def proof(self, options, user_verified=True):
@@ -89,7 +89,7 @@ class PaymentPasskeyTests(TestCase):
             },
         }}
 
-    def test_password_alone_cannot_execute_and_signature_is_logged_once(self):
+    def test_confirmation_requires_enrolled_key_and_logs_signature_once(self):
         self.enroll()
         self.assertEqual(self.confirm().json()["error"]["code"], "PASSKEY_REQUIRED")
         options = self.options()
