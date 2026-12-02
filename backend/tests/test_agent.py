@@ -1,5 +1,6 @@
 import io
 import json
+import unittest
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -75,16 +76,30 @@ class PronunciationTests(SimpleTestCase):
         )
         self.assertEqual(
             pronunciation.prepare("1 234,50 BYN"),
-            "одна тысяча двести тридцать четыре рубля и пятьдесят копеек.",
+            "Одна тысяча двести тридцать четыре рубля и пятьдесят копеек.",
         )
 
-    def test_date_is_spoken_in_russian(self):
-        self.assertEqual(pronunciation.prepare("Платёж от 2026-11-24"), "Платёж от 24 ноября 2026 года.")
+    def test_amount_uses_accusative_after_na(self):
+        self.assertEqual(
+            pronunciation.prepare("Перевод на 1 250,00 BYN"),
+            "Перевод на одну тысячу двести пятьдесят рублей.",
+        )
 
-    def test_legal_forms_are_spelled_out(self):
+    @unittest.skipUnless(pronunciation._num2words, "num2words не установлен")
+    def test_date_is_spoken_with_ordinals(self):
+        self.assertEqual(
+            pronunciation.prepare("Платёж от 2026-11-24"),
+            "Платёж от двадцать четвёртого ноября две тысячи двадцать шестого года.",
+        )
+        self.assertEqual(
+            pronunciation.prepare("Срок — 2026-12-02"),
+            "Срок, второе декабря две тысячи двадцать шестого года.",
+        )
+
+    def test_legal_forms_are_spelled_out_and_numbers_are_never_skipped(self):
         self.assertEqual(
             pronunciation.prepare("ООО Альфа, УНП 191234567"),
-            "О О О Альфа, У Н П 191234567.",
+            "О О О Альфа, У Н П один девять один два три четыре пять шесть семь.",
         )
 
     def test_technical_ids_are_not_read_letter_by_letter(self):
@@ -95,6 +110,64 @@ class PronunciationTests(SimpleTestCase):
     def test_stress_marks_are_only_for_neural_voice(self):
         self.assertIn("перевед+ите", pronunciation.prepare("Переведите 450 BYN", stress_marks=True).lower())
         self.assertEqual(pronunciation.prepare("Переведите 450 BYN"), "Переведите четыреста пятьдесят рублей.")
+
+    def test_no_digits_are_left_for_silero(self):
+        for text in (
+            "За 7 дней и 3 операции",
+            "Клиент 007",
+            "Покажи операции за 24.11.2026",
+            "Дата 32.13.2026",
+            "0 BYN",
+        ):
+            with self.subTest(text=text):
+                self.assertNotRegex(pronunciation.prepare(text), r"\d")
+
+    @unittest.skipUnless(pronunciation._num2words, "num2words не установлен")
+    def test_number_case_and_gender_follow_context(self):
+        self.assertEqual(pronunciation.prepare("До 5 дней"), "До пяти дней.")
+        self.assertEqual(pronunciation.prepare("На 5 дней"), "На пять дней.")
+        self.assertEqual(pronunciation.prepare("Более 2 операций"), "Более двух операций.")
+        self.assertEqual(pronunciation.prepare("2 операции"), "Две операции.")
+        self.assertEqual(pronunciation.prepare("1 операция"), "Одна операция.")
+        self.assertEqual(pronunciation.prepare("1 платёж"), "Один платёж.")
+
+    def test_percents_ranges_and_time_are_spoken(self):
+        self.assertEqual(pronunciation.prepare("5%"), "Пять процентов.")
+        self.assertEqual(pronunciation.prepare("1%"), "Один процент.")
+        self.assertEqual(pronunciation.prepare("2%"), "Два процента.")
+        self.assertEqual(pronunciation.prepare("5-10 дней"), "От пяти до десяти дней.")
+        self.assertEqual(
+            pronunciation.prepare("В 14:30"),
+            "В четырнадцать часов тридцать минут.",
+        )
+
+    @unittest.skipUnless(pronunciation._num2words, "num2words не установлен")
+    def test_currency_compound_and_latin_text_are_safe(self):
+        self.assertEqual(
+            pronunciation.prepare("BYN-расчётный счёт"),
+            "Белорусский расчётный счёт.",
+        )
+        self.assertIn("а пи ай", pronunciation.prepare("API и QR").lower())
+        self.assertNotRegex(pronunciation.prepare("English text"), r"[A-Za-z]")
+
+    def test_dash_and_unsupported_symbols_are_cleaned(self):
+        self.assertEqual(pronunciation.prepare("Крупнейшая — оплата"), "Крупнейшая, оплата.")
+        spoken = pronunciation.prepare("Символы: (скобки), «кавычки», |, № 5, API.")
+        self.assertNotRegex(spoken, r"[A-Za-z0-9()«»|№$%]")
+
+
+class SpeechTextTests(SimpleTestCase):
+    def test_long_answer_is_split_at_punctuation(self):
+        text = "Первая фраза. " + "Очень длинная фраза, " * 20 + "конец."
+        chunks = speech._split_for_tts(text)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(chunk) <= 220 for chunk in chunks))
+        self.assertEqual(chunks[0], "Первая фраза.")
+        self.assertTrue(chunks[-1].endswith("конец."))
+
+    def test_pause_is_longer_after_a_sentence_than_after_a_comma(self):
+        self.assertGreater(speech._chunk_pause("Готово."), speech._chunk_pause("и подскажу"))
+        self.assertLess(speech._chunk_pause("Остаток,"), speech._chunk_pause("и подскажу"))
 
 
 class SpeechStatusTests(SimpleTestCase):
@@ -115,11 +188,25 @@ class SpeechStatusTests(SimpleTestCase):
             speech.synthesize("Добрый день")
 
     @override_settings(VOICE_PROVIDER="browser")
+    def test_unknown_speaker_is_rejected(self):
+        with self.assertRaises(ApiError) as caught:
+            speech.synthesize("Добрый день", speaker="unknown")
+        self.assertEqual(caught.exception.code, "VOICE_SPEAKER_UNKNOWN")
+
+    @override_settings(VOICE_SILERO_SPEAKER="baya")
+    def test_voice_options_are_named_anna_and_artyom(self):
+        options = speech._voice_options()
+        self.assertEqual(
+            [(item["id"], item["label"], item["gender"]) for item in options],
+            [("baya", "Анна", "female"), ("aidar", "Артём", "male")],
+        )
+
+    @override_settings(VOICE_PROVIDER="browser")
     def test_status_endpoint_is_public_and_truthful(self):
         response = self.client.get("/api/v1/chat/speech/status")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
-            "available": False, "engine": None, "label": "", "speaker": "",
+            "available": False, "engine": None, "label": "", "speaker": "", "voices": [],
         })
 
     def test_ascii_model_path_is_passed_to_torch_unchanged(self):

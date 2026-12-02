@@ -1,8 +1,8 @@
 """Локальный русский нейроголос.
 
-Приоритет: Silero v5 (мужской голос, автоматическая расстановка ударений и «ё»),
-затем Piper, затем голос браузера на стороне клиента. Сеть во время работы не нужна:
-модель скачивается один раз командой `manage.py setup_voice`.
+Приоритет: Silero v5 (женский «Анна» и мужской «Артём», автоматическая расстановка
+ударений и «ё»), затем Piper, затем голос браузера на стороне клиента. Сеть во время
+работы не нужна: модель скачивается один раз командой `manage.py setup_voice`.
 """
 
 import importlib.util
@@ -25,13 +25,29 @@ logger = logging.getLogger(__name__)
 
 _lock = Lock()
 _SILERO_SPEAKERS = {
-    "aidar": "Айдар",
+    "aidar": "Артём",
     "eugene": "Евгений",
-    "baya": "Бая",
+    "baya": "Анна",
     "kseniya": "Ксения",
     "xenia": "Ксения",
 }
+_SILERO_GENDERS = {
+    "aidar": "male",
+    "eugene": "male",
+    "baya": "female",
+    "kseniya": "female",
+    "xenia": "female",
+}
+# Голоса, которые показываем в интерфейсе: Анна (женский) и Артём (мужской).
+_VOICE_CHOICES = ("baya", "aidar")
 _PIPER_LABEL = "Дмитрий · нейроголос"
+
+# Дыхание между фразами: после точки пауза заметнее, после запятой — короче.
+_SENTENCE_PAUSE = 0.24
+_CLAUSE_PAUSE = 0.11
+_CHUNK_PAUSE = 0.16
+_LEAD_SILENCE = 0.12
+_TAIL_SILENCE = 0.15
 
 
 def _silero_path():
@@ -66,21 +82,38 @@ def _engine():
 def _label():
     engine = _engine()
     if engine == "silero":
-        speaker = getattr(settings, "VOICE_SILERO_SPEAKER", "aidar")
+        speaker = getattr(settings, "VOICE_SILERO_SPEAKER", "baya")
         return f"{_SILERO_SPEAKERS.get(speaker, speaker)} · нейроголос"
     if engine == "piper":
         return _PIPER_LABEL
     return ""
 
 
+def _voice_options():
+    """Голоса для селектора интерфейса: Анна и Артём, плюс активный нестандартный."""
+    active = getattr(settings, "VOICE_SILERO_SPEAKER", "baya")
+    speakers = list(_VOICE_CHOICES)
+    if active in _SILERO_SPEAKERS and active not in speakers:
+        speakers.append(active)
+    return [
+        {
+            "id": speaker,
+            "label": _SILERO_SPEAKERS[speaker],
+            "gender": _SILERO_GENDERS.get(speaker, "female"),
+        }
+        for speaker in speakers
+    ]
+
+
 def status():
-    """Доступность серверного голоса для настроек интерфейса."""
+    """Доступность серверного голоса и список голосов для настроек интерфейса."""
     engine = _engine()
     return {
         "available": engine is not None,
         "engine": engine,
         "label": _label(),
-        "speaker": getattr(settings, "VOICE_SILERO_SPEAKER", "aidar") if engine == "silero" else "",
+        "speaker": getattr(settings, "VOICE_SILERO_SPEAKER", "baya") if engine == "silero" else "",
+        "voices": _voice_options() if engine == "silero" else [],
     }
 
 
@@ -130,17 +163,69 @@ def _piper_voice(path):
 
 
 def _split_for_tts(text, limit=220):
-    """Режем длинный ответ на фразы: так интонация и паузы звучат естественнее."""
+    """Режем длинный ответ на фразы по знакам препинания.
+
+    Так интонация и паузы звучат естественнее: сначала пробуем разрыв на запятой
+    или тире, и только потом — по ближайшему пробелу.
+    """
     chunks = []
     for sentence in re.split(r"(?<=[.!?…])\s+", text):
+        sentence = sentence.strip()
         while len(sentence) > limit:
-            cut = sentence.rfind(" ", 0, limit)
-            cut = cut if cut > 40 else limit
+            window = sentence[:limit]
+            cuts = [match.end() for match in re.finditer(r"[,;:—–](?=\s)", window)]
+            cut = cuts[-1] if cuts else -1
+            if cut < 60:
+                cut = sentence.rfind(" ", 0, limit)
+                cut = cut if cut > 40 else limit
             chunks.append(sentence[:cut].strip())
             sentence = sentence[cut:].strip()
         if sentence:
             chunks.append(sentence)
     return chunks or [text]
+
+
+def _chunk_pause(text):
+    """Пауза после фрагмента: после точки дольше, после запятой короче."""
+    tail = text.rstrip()
+    if tail.endswith((".", "!", "?", "…")):
+        return _SENTENCE_PAUSE
+    if tail.endswith((",", ";", ":", "—", "–")):
+        return _CLAUSE_PAUSE
+    return _CHUNK_PAUSE
+
+
+def _fade_edges(samples, sample_rate, seconds=0.006):
+    """Короткие плавные края убирают щелчки на стыках фраз."""
+    import numpy as np
+
+    length = min(int(sample_rate * seconds), samples.size // 2)
+    if length <= 0:
+        return samples
+    ramp = np.linspace(0.0, 1.0, length, dtype="float32")
+    samples[:length] *= ramp
+    samples[-length:] *= ramp[::-1]
+    return samples
+
+
+def _normalize_level(samples, target_rms=0.1):
+    """Выравнивает громкость фраз, чтобы ответ не «прыгал» по амплитуде.
+
+    Цель — примерно −20 dBFS RMS: тише пиков, но с запасом для мягкого
+    ограничения. Постоянное смещение убирается, чтобы не было низкого гула.
+    """
+    import numpy as np
+
+    if not samples.size:
+        return samples
+    samples = samples - float(np.mean(samples))
+    peak = float(np.max(np.abs(samples)))
+    if peak <= 1e-6:
+        return samples
+    rms = float(np.sqrt(np.mean(np.square(samples))))
+    gain = target_rms / rms if rms > 1e-6 else 1.0
+    gain = min(gain, 0.95 / peak)
+    return samples * gain
 
 
 def _silero_chunk(model, text, speaker, sample_rate):
@@ -171,11 +256,17 @@ def _silero_wav(text, path, speaker, sample_rate):
     import numpy as np
 
     model = _silero_model(str(path))
-    silence = np.zeros(int(sample_rate * 0.12), dtype="float32")
-    parts = []
+    parts = [np.zeros(int(sample_rate * _LEAD_SILENCE), dtype="float32")]
     for chunk in _split_for_tts(text):
-        parts.extend((_silero_chunk(model, chunk, speaker, sample_rate), silence))
-    return _wav(np.concatenate(parts[:-1]), sample_rate)
+        samples = _normalize_level(_silero_chunk(model, chunk, speaker, sample_rate))
+        parts.append(_fade_edges(samples, sample_rate))
+        parts.append(np.zeros(int(sample_rate * _chunk_pause(chunk)), dtype="float32"))
+    parts.append(np.zeros(int(sample_rate * _TAIL_SILENCE), dtype="float32"))
+    audio = np.concatenate(parts)
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    if peak > 0.98:
+        audio *= 0.96 / peak
+    return _wav(audio, sample_rate)
 
 
 def _piper_wav(text, path):
@@ -185,20 +276,28 @@ def _piper_wav(text, path):
     return buffer.getvalue()
 
 
-@lru_cache(maxsize=16)
-def _synthesize_cached(engine, text):
+@lru_cache(maxsize=32)
+def _synthesize_cached(engine, text, speaker):
     if engine == "silero":
         return _silero_wav(
             text,
             _silero_path(),
-            getattr(settings, "VOICE_SILERO_SPEAKER", "aidar"),
+            speaker,
             int(getattr(settings, "VOICE_SILERO_RATE", 48000)),
         )
     return _piper_wav(text, _piper_path())
 
 
-def synthesize(text):
+def _speaker_or_default(speaker):
+    selected = speaker or getattr(settings, "VOICE_SILERO_SPEAKER", "baya")
+    if selected not in _SILERO_SPEAKERS:
+        raise ApiError("VOICE_SPEAKER_UNKNOWN", "Такой голос недоступен.", 400)
+    return selected
+
+
+def synthesize(text, speaker=None):
     engine = _engine()
+    selected = _speaker_or_default(speaker)
     if engine is None:
         raise ApiError("VOICE_UNAVAILABLE", "Локальный нейроголос недоступен.", 503)
     spoken = pronunciation.prepare(text, stress_marks=(engine == "silero"))
@@ -206,7 +305,7 @@ def synthesize(text):
         raise ApiError("VOICE_EMPTY", "Нечего озвучивать.", 400)
     try:
         with _lock:
-            return _synthesize_cached(engine, spoken)
+            return _synthesize_cached(engine, spoken, selected)
     except ApiError:
         raise
     except Exception as exc:
