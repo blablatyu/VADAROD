@@ -17,6 +17,8 @@ def _env_file(path):
 
 _env_file(BASE_DIR / ".env")
 
+PAYMENT_PASSWORD_HASH = os.environ.get("PAYMENT_PASSWORD_HASH", "")
+
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key")
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]

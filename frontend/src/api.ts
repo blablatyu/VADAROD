@@ -88,11 +88,11 @@ export const api = {
     request<{ payments: Payment[] }>(`/v1/payments?client_id=${clientId}`),
   payment: (clientId: number, id: string) =>
     request<Payment>(`/v1/payments/${id}?client_id=${clientId}`),
-  confirm: (clientId: number, id: string, idempotencyKey: string) =>
+  confirm: (clientId: number, id: string, idempotencyKey: string, password: string) =>
     request<Payment>(`/v1/payments/${id}/confirm`, {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({ client_id: clientId, confirmed: true }),
+      body: JSON.stringify({ client_id: clientId, confirmed: true, payment_password: password }),
     }),
   cancel: (clientId: number, id: string) =>
     request<Payment>(`/v1/payments/${id}/cancel`, {

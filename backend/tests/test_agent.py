@@ -5,6 +5,7 @@ from datetime import date
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.contrib.auth.hashers import make_password
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
@@ -672,10 +673,11 @@ class AgentFlowTests(TestCase):
         self.assertEqual(self._balance(), before)
 
         url = f"/api/v1/payments/{draft['id']}"
-        confirmation = self.client.post(
-            f"{url}/confirm", {"client_id": CLIENT_20, "confirmed": True},
-            content_type="application/json", headers={"Idempotency-Key": "repeat-from-history"},
-        )
+        with override_settings(PAYMENT_PASSWORD_HASH=make_password("test-payment-password")):
+            confirmation = self.client.post(
+                f"{url}/confirm", {"client_id": CLIENT_20, "confirmed": True, "payment_password": "test-payment-password"},
+                content_type="application/json", headers={"Idempotency-Key": "repeat-from-history"},
+            )
         self.assertEqual(confirmation.json()["status"], PaymentStatus.SUCCEEDED)
         self.assertNotEqual(self._balance(), before)
         with patch("agent.llm.plan", side_effect=AssertionError("Explanation should use stored steps")):

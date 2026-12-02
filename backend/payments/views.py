@@ -1,6 +1,7 @@
 from common.http import ApiError, api, json_body, ok, require_int, require_str
 
 from . import services
+from .authorization import verify_payment_password
 
 
 def _client_id_from_request(request):
@@ -94,6 +95,8 @@ def payment_audit(request, payment_id):
 def confirm(request, payment_id):
     body = json_body(request)
     key = request.headers.get("Idempotency-Key", "").strip()
+    if body.get("confirmed") is True:
+        verify_payment_password(body.get("payment_password"))
     return ok(
         services.confirm_payment(
             payment_id,

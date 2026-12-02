@@ -418,6 +418,8 @@ button.settings-item:hover { background: var(--raised); }
 .step-meta { font-size: .68rem; color: var(--muted); overflow-wrap: anywhere; }
 .chips { display: flex; gap: 7px; flex-wrap: wrap; }
 .draft-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.payment-password { display: grid; gap: 6px; margin-block: 10px; font-size: .82rem; }
+.payment-password input { width: 100%; min-width: 0; }
 .chip { border-radius: 999px; border: 1px solid var(--border); background: var(--surface); padding: 8px 10px; font-size: .76rem; }
 .chip:hover { background: var(--raised); }
 .composer { flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 4px 0 0; }
