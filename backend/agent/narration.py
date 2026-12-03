@@ -37,6 +37,32 @@ _NEGATED_SUCCESS = re.compile(
     r"переведён\w*|прош[её]л\w*)",
     re.IGNORECASE,
 )
+_ACTION_CLAIM_RE = re.compile(
+    r"\bя\s+(?:уже\s+)?(?:перев[её]л|перевела|перечислил\w*|оплатил\w*|заплатил\w*|"
+    r"отправил\w*|списал\w*|подтвердил\w*|исполнил\w*)",
+    re.IGNORECASE,
+)
+_PERSONAL_DATA_RE = re.compile(
+    r"\b(?:ваш(?:его|ему|ем|им|его|ей)?|на\s+ваш(?:ем|ём)?)\s+"
+    r"(?:сч[её]т\w*|баланс\w*|остат\w*|плат[её]ж\w*|перевод\w*)",
+    re.IGNORECASE,
+)
+_FOREIGN_SCRIPT_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0600-\u06ff]"
+)
+# Смешение кириллицы и латиницы внутри слова — признак сбоя генерации.
+_MIXED_SCRIPT_RE = re.compile(r"(?:[а-яё][a-z]|[a-z][а-яё])", re.IGNORECASE)
+# Английские вставки в русском тексте тоже считаем сбоем, кроме банковских аббревиатур.
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]{4,}")
+_KNOWN_LATIN = {
+    "IBAN", "BYN", "BIC", "UNP", "NBRB", "USD", "EUR", "RUB", "PLN", "CNY",
+    "GBP", "INR", "PIN", "SMS", "QR",
+}
+_CONVERSATION_LIMITS = {
+    "CHAT": (2, 800),
+    "FINANCE_QA": (10, 2000),
+    "OUT_OF_SCOPE": (2, 800),
+}
 _STEP_RESULT_KEYS = (
     "accounts", "transactions", "counterparties", "payments", "checks", "payment",
     "draft", "deleted_contact", "valid", "date_from", "date_to", "balance",
@@ -51,20 +77,29 @@ def narrate(session, text, result):
     if not settings.LLM_NARRATION or not llm.configured():
         return result
     template = (result.get("reply") or "").strip()
-    if result.get("error") or result.get("contact_form") or result.get("contact_delete"):
+    if (
+        result.get("error") or result.get("contact_form") or result.get("contact_delete")
+        or result.get("clarification")
+    ):
         return result
     if len(template) < 2:
         return result
     history = (getattr(session, "memory", None) or {}).get("turns", [])
-    try:
-        facts = {"small_talk": True} if result.get("small_talk") else build_facts(result)
-        content = llm.respond(text, template, facts, history)
-    except llm.ModelUnavailable:
-        return result
-    content = _clean(content)
-    if result.get("small_talk") and "?" in content and text.casefold().strip(" .!?").split(",")[-1].strip() in content.casefold():
-        return result
-    if not content or content == template or not grounded(content, result, template):
+    facts = {"small_talk": True} if result.get("small_talk") else build_facts(result)
+    content = ""
+    for _ in range(2):
+        try:
+            candidate = _clean(llm.respond(text, template, facts, history))
+        except llm.ModelUnavailable:
+            return result
+        if result.get("small_talk") and "?" in candidate and (
+            text.casefold().strip(" .!?").split(",")[-1].strip() in candidate.casefold()
+        ):
+            continue
+        if candidate and candidate != template and grounded(candidate, result, template):
+            content = candidate
+            break
+    if not content:
         return result
     result["reply_narration"] = content
     if _details_useful(result) or result.get("clarification"):
@@ -93,6 +128,7 @@ def build_facts(result):
             "result": compact,
         })
     return {
+        "intent": result.get("intent"),
         "clarification": bool(result.get("clarification")),
         "draft": _scrub(result.get("draft")),
         "insights": result.get("insights") or [],
@@ -137,6 +173,30 @@ def grounded(text, result, template):
     if awaiting and "подтверд" not in text.casefold():
         return False
     if "подтверд" in template.casefold() and "подтверд" not in text.casefold():
+        return False
+    if result.get("clarification") and "?" not in text and "уточн" not in text.casefold():
+        return False
+    return True
+
+
+def conversation_grounded(text, intent):
+    """Проверка свободного ответа модели: без выдуманных реквизитов и обещаний действий."""
+    low, high = _CONVERSATION_LIMITS.get(intent, (2, 800))
+    if not low <= len(text) <= high:
+        return False
+    if _CODE_RE.search(text) or _META_RE.search(text):
+        return False
+    if _FOREIGN_SCRIPT_RE.search(text):
+        return False
+    if _MIXED_SCRIPT_RE.search(text):
+        return False
+    if any(word.upper() not in _KNOWN_LATIN for word in _LATIN_WORD_RE.findall(text)):
+        return False
+    if _IBAN_RE.search(text) or _PAYMENT_ID_RE.search(text) or _CONTACT_ID_RE.search(text):
+        return False
+    if _MONEY_RE.search(text) or _PERSONAL_DATA_RE.search(text):
+        return False
+    if _ACTION_CLAIM_RE.search(text) or _success_claim(text):
         return False
     return True
 

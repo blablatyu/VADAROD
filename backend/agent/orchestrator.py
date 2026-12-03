@@ -1653,11 +1653,13 @@ def process_message(session: ChatSession, text: str):
     result = _process_message(session, text)
     if not result["suggestions"] and not result.get("contact_form") and (result["clarification"] or not result["steps"]):
         result["suggestions"] = _dynamic_suggestions(session, text)
-    if result["reply"] != OUT_OF_SCOPE_TEXT:
+    if not (result.get("model_reply") or result.get("skip_narration")) and result["reply"] != OUT_OF_SCOPE_TEXT:
         result = narration.narrate(session, text, result)
     if result.get("reply_narration"):
         result["mode"] = "local-llm"
     result.pop("small_talk", None)
+    result.pop("model_reply", None)
+    result.pop("skip_narration", None)
     _record_steps(session, result)
     turns = session.memory.get("turns", [])
     visible = result.get("reply_narration") or result["reply"]
@@ -1690,6 +1692,18 @@ _GUIDE_QUESTION_RE = re.compile(
     r"где\s+(?:посмотреть|найти|указан\w*)|можно\s+ли)\b",
     re.IGNORECASE,
 )
+# «Объясни» — локальный разбор прошлого ответа только для коротких уточнений.
+# «Объясни, что такое эквайринг» — новый вопрос, его разбирает модель.
+_EXPLAIN_FOLLOW_UP_RE = re.compile(
+    r"(?:а\s+)?(?:"
+    r"объясни(?:те)?(?:\s+(?:пожалуйста|это|мне))?|"
+    r"поясни(?:те)?(?:\s+(?:пожалуйста|это))?|"
+    r"почему(?:\s+ты)?(?:\s+так)?(?:\s+(?:решил\w*|считаешь|думаешь|решили))?|"
+    r"откуда(?:\s+ты)?(?:\s+это)?(?:\s+(?:взял\w*|узнал\w*))?|"
+    r"как\s+ты\s+(?:посчитал\w*|получил\w*|узнал\w*|понял\w*)|"
+    r"(?:расскажи(?:те)?\s+)?подробнее"
+    r")"
+)
 _GUIDE_DATA_INTENTS = {
     "BALANCE", "RATES", "TRANSACTIONS", "SUMMARY", "FORECAST",
     "PAYMENT_STATUS", "WHY_REJECTED", "LIMITS", "FEES",
@@ -1713,6 +1727,10 @@ _GUIDE_SUGGESTIONS = {
     "SAFETY": ["Что ты умеешь?", "Подготовь перевод"],
     "BANKING_GUIDE": ["Подготовь перевод", "Как подтвердить платёж?"],
 }
+
+
+def _is_explain_follow_up(normalized):
+    return bool(_EXPLAIN_FOLLOW_UP_RE.fullmatch(normalized))
 
 # Широкие финансовые темы не входят в демо. Их нельзя превращать в получателя платежа.
 _SCOPE_TOPICS = (
@@ -1745,8 +1763,8 @@ def _topic_only(query):
     )
 
 
-def _scope_topic_reply(normalized, rules):
-    """Налоги и кредиты — вне демо; не ищем их как получателя платежа."""
+def _scope_topic(normalized, rules):
+    """Возвращает широкую финансовую тему, которую демо не раскрывает, или None."""
     if rules["intent"] in _SCOPE_DATA_INTENTS:
         return None
     query = rules.get("counterparty_query")
@@ -1755,7 +1773,19 @@ def _scope_topic_reply(normalized, rules):
     topic = next((label for pattern, label in _SCOPE_TOPICS if pattern.search(normalized)), None)
     if not topic:
         return None
-    if not (_topic_only(query) or _SCOPE_REQUEST_RE.search(normalized)):
+    if not (
+        _topic_only(query)
+        or _SCOPE_REQUEST_RE.search(normalized)
+        or _GUIDE_QUESTION_RE.search(normalized)
+    ):
+        return None
+    return topic
+
+
+def _scope_topic_reply(normalized, rules):
+    """Налоги и кредиты — вне демо; не ищем их как получателя платежа."""
+    topic = _scope_topic(normalized, rules)
+    if not topic:
         return None
     result = _reply(
         f"Тема «{topic}» в демо не раскрывается. Уточните задачу: могу показать остатки, "
@@ -1764,6 +1794,32 @@ def _scope_topic_reply(normalized, rules):
     )
     result["suggestions"] = ["Сколько денег на счетах?", "Покажи последние операции", "Подготовь перевод"]
     return result
+
+
+_PAY_COMMAND_RE = re.compile(
+    r"^(?:переведи(?:те)?|оплати(?:те)?|заплати(?:те)?|подготовь(?:те)?|"
+    r"отправь(?:те)?|перечисли(?:те)?|сделай(?:те)?\s+перевод)\b",
+    re.IGNORECASE,
+)
+
+
+def _broad_finance_topic(normalized, rules):
+    """Общий финансовый вопрос (не команда) о теме, которую демо не раскрывает."""
+    if rules["intent"] in _SCOPE_DATA_INTENTS and not (
+        rules["intent"] == "EXPLAIN" and not _is_explain_follow_up(normalized)
+    ):
+        return False
+    if rules.get("counterparty_id") or rules.get("recipient_iban") or rules.get("account_iban"):
+        return False
+    if _PAY_COMMAND_RE.search(normalized):
+        return False
+    if not any(pattern.search(normalized) for pattern, _ in _SCOPE_TOPICS):
+        return False
+    return bool(
+        _SCOPE_REQUEST_RE.search(normalized)
+        or _GUIDE_QUESTION_RE.search(normalized)
+        or _topic_only(rules.get("counterparty_query"))
+    )
 
 
 def _guide_intent(normalized, rules):
@@ -1890,6 +1946,305 @@ def _contact_message(session, text, normalized):
     return result
 
 
+def _small_talk_reply(normalized):
+    """Короткие светские реплики для режима без модели."""
+    if re.fullmatch(r"привет|приветствую|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро", normalized):
+        return {**_reply(GREETING_TEXT), "small_talk": True}
+    if re.fullmatch(r"(?:(?:привет|здравствуй(?:те)?|добрый день)[, !.]+)?(?:как дела|как ты|как настроение)", normalized):
+        return {**_reply(choice((
+            "Привет! Всё хорошо. Давай вернёмся к работе. С чего начнём?",
+            "Всё в порядке, спасибо! Что посмотрим сегодня?",
+            "Спасибо, что спросили. Я на связи. Чем помочь с делами?",
+        ))), "small_talk": True}
+    if re.fullmatch(r"(?:спасибо(?: большое)?|огромное спасибо|благодарю|выручил(?:а)?|очень помог(?:ла)?)(?: за помощь)?", normalized):
+        return {**_reply("Пожалуйста! Если понадобится помощь, я на связи."), "small_talk": True}
+    if re.fullmatch(r"(?:пока|до свидания|до встречи|увидимся|спокойной ночи)", normalized):
+        return {**_reply("До связи! Хорошего дня."), "small_talk": True}
+    if re.fullmatch(r"(?:ты тут|ты здесь|ты на связи|на связи|как сам|как сама|как вы|что нового|чем занят(?:а|ы)?)", normalized):
+        return {**_reply(choice((
+            "Я здесь и готов помочь. Что посмотрим?",
+            "На связи. Можем проверить остатки, операции или подготовить платёж.",
+        ))), "small_talk": True}
+    return None
+
+
+def _is_small_talk(normalized):
+    """Светская реплика: приветствие, благодарность, прощание, «как дела»."""
+    return _small_talk_reply(normalized) is not None
+
+
+def _faq_reply(session, faq):
+    if not faq:
+        return None
+    if faq != "TRANSFER_GUIDE" and knowledge.has_answer(faq):
+        if faq in {"BANK_FAQ", "UNP", "BIC", "SAFETY", "BANKING_GUIDE"}:
+            return _guide_reply(session, faq)
+        return _reply(knowledge.answer(faq))
+    if faq == "TRANSFER_GUIDE":
+        return _transfer_guide(session)
+    return None
+
+
+def _merge_model_intent(plan, rules):
+    """План модели задаёт интент, а точные параметры из правил заполняют пропуски."""
+    intent = {**rules, "intent": plan["intent"]}
+    for key in llm.TEXT_FIELDS:
+        if plan.get(key) not in (None, ""):
+            intent[key] = plan[key]
+    if plan.get("days") is not None:
+        intent["days"] = plan["days"]
+    if plan.get("uses_previous_counterparty"):
+        intent["uses_previous_counterparty"] = True
+    return intent
+
+
+def _model_reply_result(session, text, reply, intent, mode="local-llm"):
+    result = _reply(reply)
+    result.update(mode=mode, model_reply=True, intent=intent)
+    result["suggestions"] = _dynamic_suggestions(session, text)
+    return result
+
+
+_CONVERSATIONAL_INTENTS = {"CHAT", "FINANCE_QA", "OUT_OF_SCOPE"}
+_GUIDE_INTENTS = {"TRANSFER_GUIDE", "BANK_FAQ", "UNP", "BIC", "SAFETY", "BANKING_GUIDE"}
+# Подстраховка, если небольшая модель ошиблась с разговорным интентом.
+_FINANCE_TERMS = re.compile(
+    r"\b(?:финанс\w*|экономик\w*|инфляц\w*|дефляц\w*|налог\w*|бюджет\w*|кредит\w*|"
+    r"ипотек\w*|займ\w*|заем\w*|вклад\w*|депозит\w*|страхов\w*|инвестиц\w*|акци\w*|"
+    r"облигац\w*|дивиденд\w*|хедж\w*|бирж\w*|брокер\w*|капитал\w*|лизинг\w*|"
+    r"факторинг\w*|аудит\w*|патент\w*|пошлин\w*|ндс\b|ндфл\b|усн\b|енвд\b|"
+    r"эквайринг\w*|предпринимател\w*|бизнес\w*|прибыл\w*|убыт\w*|выручк\w*|"
+    r"бухгалтер\w*|отчетност\w*|подоходн\w*|пенси\w*|зарплат\w*|сбережен\w*|"
+    r"накоплен\w*|криптовалют\w*|блокчейн\w*|биткоин\w*|токен\w*|"
+    r"банк\w*|плат[её]ж\w*|перевод\w*|сч[её]т\w*|баланс\w*|процент\w*|ставк\w*)\b",
+    re.IGNORECASE,
+)
+_HELP_QUESTION_RE = re.compile(
+    r"(?:что\s+(?:ты|вы)\s+(?:умеешь|можешь)|"
+    r"чем\s+(?:ты|вы)\s+можешь\s+помочь|"
+    r"какие\s+(?:у\s+(?:тебя|вас)\s+)?возможности|"
+    r"(?:твои|ваши)\s+возможности|"
+    r"что\s+умеет\s+помощник|как\s+пользоваться\s+помощником)",
+    re.IGNORECASE,
+)
+# Общий финансовый ответ не должен превращаться в рассказ о процедурах демо-банка.
+_DEMO_PROCEDURE_RE = re.compile(
+    r"(?:демо-?банк|в\s+демо(?:-|\s)?(?:режиме|банке)|"
+    r"комисси\w*\s+не\s+начисля|созда\w*\s+контакт|"
+    r"подтверд\w*\s+и\s+отправ\w*|симуляц\w*)",
+    re.IGNORECASE,
+)
+_OUT_OF_SCOPE_RE = re.compile(
+    r"(?:вне\s+(?:моей\s+)?(?:роли|компетенц\w*|темы)|"
+    r"за\s+пределами\s+(?:моей\s+)?(?:роли|компетенц\w*|банковск\w*|финансов\w*)|"
+    r"не\s+относ\w*\s+к\s+(?:\w+\s+){0,2}?(?:банк\w*|финанс\w*|мо\w+\s+рол\w*|моим\s+возможностям)|"
+    r"не\s+связан\w*\s+с\s+(?:банк\w*|финанс\w*)|"
+    r"не\s+входит\s+в\s+(?:мои\s+)?(?:возможности|компетенц\w*|роль|тему)|"
+    r"не\s+(?:могу|умею)\s+(?:ответить|помочь|обсуждать|комментировать)|"
+    r"не\s+по\s+(?:моей|банковской)\s+теме|не\s+моя\s+тема|"
+    r"только\s+(?:по\s+)?(?:банковск\w*|финансов\w*)|"
+    r"помогаю\s+(?:только\s+)?(?:с\s+)?(?:банковск\w*|финансов\w*)|"
+    r"(?:банковск\w*|финансов\w*)\s+(?:задач|вопрос|тем|обслуж\w*)|"
+    r"мо\w+\s+рол\w*|демо-?банк)",
+    re.IGNORECASE,
+)
+_BAD_TAX_DETAIL_RE = re.compile(
+    r"(?:алимент|налог\s+на\s+имущество|транспортн\w*\s+налог|земельн\w*\s+налог)",
+    re.IGNORECASE,
+)
+_ADVICE_TOPIC_RE = re.compile(
+    r"\b(?:налог\w*|кредит\w*|ипотек\w*|займ\w*|заем\w*|инвестиц\w*|страхов\w*)\b",
+    re.IGNORECASE,
+)
+_ADVICE_DISCLAIMER = " Это общая информация, а не индивидуальная консультация."
+_CHAT_BAD_RE = re.compile(
+    r"(?:чек-?лист|подтвержд\w*|черновик\w*|сч[её]т\s+списания|назначени\w*)",
+    re.IGNORECASE,
+)
+# Какие слова ожидаются в светском ответе на конкретную реплику.
+_CHAT_REPLY_RULES = (
+    (re.compile(r"спасибо|благодар"), re.compile(r"пожалуйста|рад\w*|обращайтесь|не\s+за\s+что")),
+    (re.compile(r"как\s+(?:дела|ты|настроение)"), re.compile(r"хорошо|отлично|в\s+порядке|прекрасно|нормально|на\s+связи")),
+    (re.compile(r"пока|до\s+свидания|до\s+встречи|увидимся|спокойной\s+ночи"), re.compile(r"до\s+свидания|до\s+связи|до\s+встречи|всего\s+доброго|хорошего\s+дня|пока")),
+    (re.compile(r"привет|здравствуй|добрый\s+(?:день|вечер)|доброе\s+утро"), re.compile(r"привет|здравствуй|добрый|доброе|рад\w*")),
+)
+
+
+_CHAT_RECIPROCAL_RE = re.compile(
+    r"(?:а\s+)?(?:у\s+вас|у\s+тебя|вы\s+как|ты\s+как|вам\s+как|тебе\s+как|"
+    r"как\s+(?:вы|ты|сам\w*|здоровье)|здоровье\s*\?|"
+    r"вс[её]\s+хорошо\s*\?|отдыха\w*|что\s+нового)",
+    re.IGNORECASE,
+)
+
+
+def _chat_reply_ok(text, reply):
+    """Светский ответ должен соответствовать реплике, а не быть случайной фразой."""
+    low = text.casefold()
+    rlow = reply.casefold()
+    if re.search(r"как\s+(?:дела|ты|настроение)", low) and _CHAT_RECIPROCAL_RE.search(reply):
+        return False
+    for question, expected in _CHAT_REPLY_RULES:
+        if question.search(low):
+            return bool(expected.search(rlow))
+    return True
+
+
+def _sane_conversational_intent(normalized, kind):
+    """Не даёт модели назвать светской репликой обычный вопрос или наоборот."""
+    if kind in {"CHAT", "GREETING"}:
+        if _is_small_talk(normalized):
+            return "CHAT"
+        return "FINANCE_QA" if _FINANCE_TERMS.search(normalized) else "OUT_OF_SCOPE"
+    if kind == "FINANCE_QA" and not _FINANCE_TERMS.search(normalized):
+        return "OUT_OF_SCOPE"
+    if kind == "HELP" and not _HELP_QUESTION_RE.search(normalized):
+        return "FINANCE_QA" if _FINANCE_TERMS.search(normalized) else "OUT_OF_SCOPE"
+    return kind
+
+
+def _echoes_dialogue(reply, recent):
+    low = reply.casefold().strip()
+    for turn in recent[-3:]:
+        question = (turn.get("user") or "").casefold().strip(" ?.!")
+        if len(question) >= 8 and (low.startswith(question) or f"«{question}" in low):
+            return True
+    return False
+
+
+def _conversation_reply_ok(text, reply, kind, recent):
+    if not narration.conversation_grounded(reply, kind):
+        return False
+    if _echoes_dialogue(reply, recent):
+        return False
+    if kind == "FINANCE_QA" and _DEMO_PROCEDURE_RE.search(reply):
+        return False
+    if kind == "FINANCE_QA" and re.search(r"\d", reply):
+        # Общий ответ не должен называть точные ставки, суммы или сроки.
+        return False
+    if kind == "FINANCE_QA" and "налог" in text.casefold() and _BAD_TAX_DETAIL_RE.search(reply):
+        return False
+    if kind == "OUT_OF_SCOPE" and not _OUT_OF_SCOPE_RE.search(reply):
+        return False
+    if kind == "CHAT" and not _chat_reply_ok(text, reply):
+        return False
+    if kind == "CHAT" and not _BANKING_TERMS.search(text) and _CHAT_BAD_RE.search(reply):
+        return False
+    return True
+
+
+def _conversation_hint(kind, text):
+    if kind == "OUT_OF_SCOPE":
+        return (
+            "Скажи прямо, что вопрос вне твоей роли, и коротко предложи банковскую "
+            "или финансовую задачу. Не начинай новую финансовую тему."
+        )
+    if kind == "CHAT":
+        low = text.casefold()
+        if "спасибо" in low or "благодар" in low:
+            return (
+                "Поблагодари в ответ одним коротким предложением, например «Пожалуйста, "
+                "рад помочь». Не упоминай платежи, подтверждение и банковские процедуры."
+            )
+        if "как дела" in low or "как ты" in low:
+            return (
+                "Коротко ответь, что всё хорошо, и предложи помощь. "
+                "Не задавай никаких вопросов о собеседнике и его состоянии, даже «всё хорошо?»."
+            )
+        return "Поздоровайся или попрощайся коротко и естественно. Не упоминай банковские процедуры."
+    if kind == "FINANCE_QA":
+        return (
+            "Предыдущий ответ нарушил правила. Не повторяй прошлые вопросы, не упоминай "
+            "демо-банк, комиссии, контакты и подтверждение платежа, не перечисляй конкретные "
+            "виды налогов. Не используй цифры, английские слова и точные сроки. "
+            "Ответь только на текущий вопрос."
+        )
+    return "Ответь коротко и естественно на текущую реплику."
+
+
+def _answer_conversation(text, kind, recent):
+    """Свободный ответ с повторными попытками, если модель нарушила ограничения."""
+    hint = None
+    for _ in range(3):
+        reply = llm.answer(text, kind, recent, hint=hint)
+        if _conversation_reply_ok(text, reply, kind, recent):
+            if kind == "FINANCE_QA" and _ADVICE_TOPIC_RE.search(text) and "консультац" not in reply.casefold():
+                reply = reply.rstrip() + _ADVICE_DISCLAIMER
+            return reply
+        hint = _conversation_hint(kind, text)
+    raise llm.ModelUnavailable
+
+
+def _model_turn(session, text, normalized, rules, faq, pending, recent, forced_intent=None):
+    """Один ход модели: свободный ответ или разбор команды с проверенными инструментами."""
+    plan = None
+    if forced_intent:
+        kind = forced_intent
+    else:
+        plan = llm.plan(
+            text, pending, session.last_counterparty_id, recent, session.last_payment_id,
+        )
+        kind = plan["intent"]
+        sane = _sane_conversational_intent(normalized, kind)
+        if sane != kind:
+            plan = llm.plan(
+                text, pending, session.last_counterparty_id, recent, session.last_payment_id,
+                hint=(
+                    "CHAT и GREETING допустимы только для светских реплик. HELP — только для "
+                    "вопросов о возможностях помощника. Текущее сообщение — не светская реплика "
+                    "и не вопрос о возможностях. Выбери FINANCE_QA для общего финансового вопроса, "
+                    "OUT_OF_SCOPE для темы вне банка или рабочий интент для команды."
+                ),
+            )
+            kind = _sane_conversational_intent(normalized, plan["intent"])
+
+    if kind in _GUIDE_INTENTS:
+        intent = {**rules, "intent": kind}
+        result = _dispatch(session, intent, text)
+        _save_context(session, intent, result)
+        result["mode"] = "local-llm"
+        result["intent"] = kind
+        return result
+
+    if kind in _CONVERSATIONAL_INTENTS:
+        reply = _answer_conversation(text, kind, recent)
+        return _model_reply_result(session, text, reply, kind)
+
+    if kind == "HELP":
+        intent = {**rules, "intent": "HELP"}
+        result = _dispatch(session, intent, text)
+        _save_context(session, intent, result)
+        result["mode"] = "local-llm"
+        result["intent"] = "HELP"
+        # Возможности демо перечислены точно; не даём нарратору добавить несуществующие.
+        result["skip_narration"] = True
+        return result
+
+    if kind in {"UNKNOWN", "FOLLOW_UP"}:
+        if not _FINANCE_TERMS.search(normalized) and not _is_small_talk(normalized):
+            reply = _answer_conversation(text, "OUT_OF_SCOPE", recent)
+            return _model_reply_result(session, text, reply, "OUT_OF_SCOPE")
+        return None
+    if plan is None:
+        return None
+
+    intent = _merge_model_intent(plan, rules)
+    intent = _continue_request(text, intent, pending)
+    if intent["intent"] in {"UNKNOWN", "FOLLOW_UP"}:
+        return None
+    result = _dispatch(session, intent, text)
+    interrupted_payment = pending.get("intent") in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"} and intent["intent"] not in {
+        "PREPARE_PAYMENT", "REPEAT_PAYMENT",
+    }
+    _save_context(
+        session, intent, result,
+        keep_pending=interrupted_payment or intent["intent"] in {"EXPLAIN", "WHY_REJECTED"},
+    )
+    result["mode"] = "local-llm"
+    result["intent"] = intent["intent"]
+    return result
+
+
 def _process_message(session: ChatSession, text: str):
     normalized = parser._norm(text).strip(" .!?")
     contact_reply = _contact_message(session, text, normalized)
@@ -1905,27 +2260,13 @@ def _process_message(session: ChatSession, text: str):
     if re.search(r"\b(?:не)?безопасн\w*|\bмошенник\w*|\bафер\w*|\bдоверя\w*", normalized):
         return _reply(knowledge.answer("SAFETY"))
     faq = knowledge.match(text)
-    if faq and faq != "TRANSFER_GUIDE" and knowledge.has_answer(faq):
-        if faq in {"BANK_FAQ", "UNP", "BIC", "SAFETY", "BANKING_GUIDE"}:
-            return _guide_reply(session, faq)
-        return _reply(knowledge.answer(faq))
-    if faq == "TRANSFER_GUIDE":
-        return _transfer_guide(session)
-    if re.fullmatch(r"(?:(?:привет|здравствуй(?:те)?|добрый день)[, !.]+)?(?:как дела|как ты|как настроение)", normalized):
-        return {**_reply(choice((
-            "Привет! Всё хорошо. Давай вернёмся к работе. С чего начнём?",
-            "Всё в порядке, спасибо! Что посмотрим сегодня?",
-            "Спасибо, что спросили. Я на связи. Чем помочь с делами?",
-        ))), "small_talk": True}
-    if re.fullmatch(r"(?:спасибо(?: большое)?|огромное спасибо|благодарю|выручил(?:а)?|очень помог(?:ла)?)(?: за помощь)?", normalized):
-        return {**_reply("Пожалуйста! Если понадобится помощь, я на связи."), "small_talk": True}
-    if re.fullmatch(r"(?:пока|до свидания|до встречи|увидимся|спокойной ночи)", normalized):
-        return {**_reply("До связи! Хорошего дня."), "small_talk": True}
-    if re.fullmatch(r"(?:ты тут|ты здесь|ты на связи|на связи|как сам|как сама|как вы|что нового|чем занят(?:а|ы)?)", normalized):
-        return _reply(choice((
-            "Я здесь и готов помочь. Что посмотрим?",
-            "На связи. Можем проверить остатки, операции или подготовить платёж.",
-        )))
+    if not llm.configured():
+        faq_reply = _faq_reply(session, faq)
+        if faq_reply is not None:
+            return faq_reply
+        small = _small_talk_reply(normalized)
+        if small is not None:
+            return small
     if normalized in {"подтвердить", "подтвердить платеж", "подтверждаю", "отправляй"}:
         return _reply("Проверьте получателя и сумму и нажмите «Подтвердить» в карточке черновика.")
     if normalized in {"да", "нет", "отмена", "отмени", "отменить", "отмените"} and (session.pending or session.last_payment_id):
@@ -1942,22 +2283,25 @@ def _process_message(session: ChatSession, text: str):
                 return _reply("Черновик отменён. Списания не было.", draft=payment)
         return _reply("Для подтверждения или отмены воспользуйтесь кнопками в карточке черновика.")
 
-    if _OFF_TOPIC_RE.search(normalized) and not (
+    if not llm.configured() and _OFF_TOPIC_RE.search(normalized) and not (
         _BANKING_TERMS.search(normalized) or _fuzzy_banking_word(normalized)
     ):
         return _reply(OUT_OF_SCOPE_TEXT)
 
     pending = session.pending
     mode = "demo-rules"
+    model_enabled = llm.configured()
+    model_failed = False
     rules = parser.parse(text)
     if faq:
         rules["intent"] = faq
-    scope = _scope_topic_reply(normalized, rules)
-    if scope:
-        return scope
-    guide = _guide_intent(normalized, rules)
-    if guide:
-        return _guide_reply(session, guide)
+    if not model_enabled:
+        scope = _scope_topic_reply(normalized, rules)
+        if scope:
+            return scope
+        guide = _guide_intent(normalized, rules)
+        if guide:
+            return _guide_reply(session, guide)
     intent = rules
     recent = session.memory.get("turns", [])[-8:]
     report_heading = re.search(r"\b(?:отчет|список|сводк\w*)\b", normalized)
@@ -1987,7 +2331,7 @@ def _process_message(session: ChatSession, text: str):
         and rules["days"] is not None
         or previous_period["intent"] == "SUMMARY" and _REPORT_RANGE.fullmatch(normalized.removeprefix("а "))
     )
-    small_talk = re.fullmatch(r"привет|приветствую|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро", normalized)
+    small_talk = _is_small_talk(normalized)
     explicit_bank_request = _banking_request(normalized, rules, faq, summary_requested, period_follow_up)
     # Пока идёт оформление, короткий вопрос («а сколько?», «а если больше?») — это продолжение
     # диалога, а не повод отвечать «это не банковский вопрос».
@@ -1996,22 +2340,72 @@ def _process_message(session: ChatSession, text: str):
         or len(normalized.split()) <= 7
         or rules["intent"] not in {"UNKNOWN", "FOLLOW_UP"}
     )
-    if not (explicit_bank_request or small_talk or pending_detail):
+    if not (explicit_bank_request or small_talk or pending_detail) and not model_enabled:
         return _reply(OUT_OF_SCOPE_TEXT)
+    forced_intent = None
+    if model_enabled:
+        if small_talk:
+            forced_intent = "CHAT"
+        elif _OFF_TOPIC_RE.search(normalized) and not (
+            _BANKING_TERMS.search(normalized) or _fuzzy_banking_word(normalized)
+        ):
+            forced_intent = "OUT_OF_SCOPE"
+        elif not pending and _broad_finance_topic(normalized, rules):
+            forced_intent = "FINANCE_QA"
+        elif not pending:
+            guide = _guide_intent(normalized, rules)
+            if guide and rules.get("amount") is None and not _PAY_COMMAND_RE.search(normalized):
+                forced_intent = guide
     known_local_workflow = summary_requested or period_follow_up or rules["intent"] in {
-        "REPEAT_PAYMENT", "EXPLAIN", "WHY_REJECTED", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS",
+        "REPEAT_PAYMENT", "WHY_REJECTED", "EDIT_PAYMENT", "DELETE_CONTACT", "LIST_PAYMENTS",
         "INTERNAL_TRANSFER",
-    } or bool(rules.get("account_hint")) or bool(rules.get("account_ordinal")) or (
+    } or (rules["intent"] == "EXPLAIN" and _is_explain_follow_up(normalized)) or bool(rules.get("account_hint")) or bool(rules.get("account_ordinal")) or (
         settings.LLM_PROVIDER == "llama.cpp"
         and rules["intent"] != "UNKNOWN"
     )
-    named_transfer = rules["intent"] == "PREPARE_PAYMENT" and bool(_transaction_query(rules)) and _BANKING_TERMS.search(normalized)
-    if llm.configured() and explicit_bank_request and not (faq or named_transfer or known_local_workflow or pending_detail):
+    named_transfer = (
+        rules["intent"] == "PREPARE_PAYMENT"
+        and bool(_transaction_query(rules))
+        and bool(_BANKING_TERMS.search(normalized))
+        and (rules["amount"] is not None or not _GUIDE_QUESTION_RE.search(normalized))
+    )
+    if model_enabled and (
+        forced_intent or not (named_transfer or known_local_workflow or pending_detail)
+    ):
         try:
-            intent = llm.plan(text, pending, session.last_counterparty_id, recent)
-            mode = "local-llm"
+            model_result = _model_turn(
+                session, text, normalized, rules, faq, pending, recent,
+                forced_intent=forced_intent,
+            )
+            if model_result is not None:
+                return model_result
         except llm.ModelUnavailable:
+            model_failed = True
             mode = "llm-fallback"
+    if model_failed:
+        fallback = _faq_reply(session, faq)
+        fallback_intent = faq
+        if fallback is None:
+            fallback = _small_talk_reply(normalized)
+            fallback_intent = "CHAT"
+        if fallback is None and _OFF_TOPIC_RE.search(normalized) and not (
+            _BANKING_TERMS.search(normalized) or _fuzzy_banking_word(normalized)
+        ):
+            fallback = _reply(OUT_OF_SCOPE_TEXT)
+            fallback_intent = "OUT_OF_SCOPE"
+        if fallback is None:
+            fallback = _scope_topic_reply(normalized, rules)
+            fallback_intent = "FINANCE_QA"
+        if fallback is None:
+            guide = _guide_intent(normalized, rules)
+            if guide:
+                fallback = _guide_reply(session, guide)
+                fallback_intent = guide
+        if fallback is not None:
+            fallback["mode"] = "llm-fallback"
+            if fallback_intent:
+                fallback["intent"] = fallback_intent
+            return fallback
     if summary_requested:
         incoming = re.search(r"\b(?:поступлен|пополнен|входящ)\w*", normalized)
         outgoing = re.search(r"\b(?:списан|расход|исходящ)\w*", normalized)
@@ -2042,6 +2436,7 @@ def _process_message(session: ChatSession, text: str):
     interrupted_payment = pending.get("intent") in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"} and intent["intent"] not in {"PREPARE_PAYMENT", "REPEAT_PAYMENT"}
     _save_context(session, intent, result, keep_pending=interrupted_payment or intent["intent"] in {"EXPLAIN", "WHY_REJECTED"})
     result["mode"] = mode
+    result["intent"] = intent["intent"]
     return result
 
 

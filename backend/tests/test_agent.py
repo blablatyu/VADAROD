@@ -900,6 +900,81 @@ class AgentFlowTests(TestCase):
         self.assertIn("вне моей роли", reply["reply"])
         self.assertIsNone(reply["draft"])
 
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_model_answers_general_finance_question_freely(self):
+        answer = (
+            "Инфляция — это устойчивый рост общего уровня цен. "
+            "Это общая информация, а не индивидуальная консультация."
+        )
+        with (
+            patch("agent.llm.plan", return_value={"intent": "FINANCE_QA"}),
+            patch("agent.llm.answer", return_value=answer) as responder,
+        ):
+            reply = self._say("что такое инфляция")
+
+        self.assertEqual(reply["mode"], "local-llm")
+        self.assertEqual(reply["intent"], "FINANCE_QA")
+        self.assertEqual(reply["reply"], answer)
+        responder.assert_called_once()
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_model_decline_is_used_for_out_of_scope_question(self):
+        answer = "Это вопрос вне моей роли: я помогаю только с банковскими и финансовыми задачами."
+        with (
+            patch("agent.llm.plan", side_effect=AssertionError("out-of-scope is routed without planning")),
+            patch("agent.llm.answer", return_value=answer),
+        ):
+            reply = self._say("почему небо синее")
+
+        self.assertEqual(reply["mode"], "local-llm")
+        self.assertEqual(reply["intent"], "OUT_OF_SCOPE")
+        self.assertEqual(reply["reply"], answer)
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_unrelated_small_talk_reply_falls_back_to_local(self):
+        with (
+            patch("agent.llm.plan", side_effect=AssertionError("small talk is routed without planning")),
+            patch("agent.llm.answer", return_value="Какой у вас вопрос? Отдыхаете?") as responder,
+        ):
+            reply = self._say("как дела")
+
+        self.assertEqual(reply["mode"], "llm-fallback")
+        self.assertEqual(reply["intent"], "CHAT")
+        self.assertNotIn("Отдыхаете", reply["reply"])
+        self.assertEqual(responder.call_count, 3)
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_model_with_invented_result_is_not_shown(self):
+        with (
+            patch("agent.llm.plan", return_value={"intent": "FINANCE_QA"}),
+            patch(
+                "agent.llm.answer",
+                return_value="Я уже перевёл 500 BYN на ваш счёт, деньги зачислены.",
+            ) as responder,
+        ):
+            reply = self._say("что такое кредит")
+
+        self.assertEqual(reply["mode"], "llm-fallback")
+        self.assertEqual(reply["intent"], "FINANCE_QA")
+        self.assertNotIn("перевёл", reply["reply"])
+        self.assertEqual(responder.call_count, 3)
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_finance_answer_with_invented_term_is_rejected(self):
+        with (
+            patch("agent.llm.plan", return_value={"intent": "FINANCE_QA"}),
+            patch(
+                "agent.llm.answer",
+                return_value="Кредит обычно выдают на срок до 10 лет под фиксированную ставку.",
+            ) as responder,
+        ):
+            reply = self._say("что такое кредит")
+
+        self.assertEqual(reply["mode"], "llm-fallback")
+        self.assertEqual(reply["intent"], "FINANCE_QA")
+        self.assertNotIn("10 лет", reply["reply"])
+        self.assertEqual(responder.call_count, 3)
+
     def test_banking_questions_are_answered_instead_of_out_of_scope(self):
         rent = self._say("Сколько я заплатил за аренду?")
         self.assertNotIn("вне моей роли", rent["reply"])

@@ -102,6 +102,33 @@ class GroundedTests(SimpleTestCase):
         self.assertNotIn("client_id", serialized)
 
 
+class ConversationGroundedTests(SimpleTestCase):
+    def test_accepts_plain_russian_answer(self):
+        text = "Это вопрос вне моей роли: я помогаю только с банковскими и финансовыми задачами."
+        self.assertTrue(narration.conversation_grounded(text, "OUT_OF_SCOPE"))
+
+    def test_rejects_foreign_script(self):
+        self.assertFalse(narration.conversation_grounded("Это вопрос вне моей роли 天空.", "OUT_OF_SCOPE"))
+
+    def test_rejects_mixed_cyrillic_and_latin_word(self):
+        self.assertFalse(narration.conversation_grounded("Вопрос оdefinition любви вне моей роли.", "OUT_OF_SCOPE"))
+
+    def test_rejects_english_insertions(self):
+        self.assertFalse(narration.conversation_grounded("Кредит выдают под проценты с графиком repayment.", "FINANCE_QA"))
+
+    def test_allows_known_banking_acronyms(self):
+        text = "Данные в BYN, для перевода нужны IBAN и УНП."
+        self.assertTrue(narration.conversation_grounded(text, "FINANCE_QA"))
+
+    def test_rejects_invented_action_and_money(self):
+        text = "Я уже перевёл 500 BYN на ваш счёт, деньги зачислены."
+        self.assertFalse(narration.conversation_grounded(text, "FINANCE_QA"))
+
+    def test_rejects_invented_requisites(self):
+        text = "Перевод готов, счёт BY99BPSB30121962750139330010."
+        self.assertFalse(narration.conversation_grounded(text, "FINANCE_QA"))
+
+
 @override_settings(LLM_PROVIDER="ollama", LLM_NARRATION=True)
 class NarrateTests(SimpleTestCase):
     def _narrate(self, content, result=None):
@@ -118,7 +145,7 @@ class NarrateTests(SimpleTestCase):
         self.assertNotIn("reply_details", result)
 
     def test_skips_errors_and_cards_that_require_confirmation(self):
-        for marker in ("error", "contact_form", "contact_delete"):
+        for marker in ("error", "contact_form", "contact_delete", "clarification"):
             result = dict(DRAFT_RESULT)
             result[marker] = {"x": 1} if marker != "error" else "LIMIT_EXCEEDED"
             with patch("agent.llm.respond") as respond:
