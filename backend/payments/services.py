@@ -12,8 +12,9 @@ from banking.gateway import BankError
 from banking.models import Account, BankTransaction, Counterparty
 from common.http import ApiError, money
 
+from . import eds
 from .models import ALLOWED_TRANSITIONS, AuditEvent, Payment, PaymentKind, PaymentStatus
-from .passkeys import verify_payment
+from .passkeys import verify_payment as verify_passkey_payment
 
 ACTIVE_STATUSES = [PaymentStatus.AWAITING_CONFIRMATION, PaymentStatus.PROCESSING, PaymentStatus.SUCCEEDED]
 
@@ -450,8 +451,10 @@ def update_payment_draft(payment_id, client_id, **changes):
     return _payment_dict(payment, checks)
 
 
-def confirm_payment(payment_id, client_id, idempotency_key, confirmed, *, origin=None, passkey_proof=None):
-    """Исполняет платёж только после явного подтверждения и с уникальным ключом идемпотентности."""
+def confirm_payment(
+    payment_id, client_id, idempotency_key, confirmed, *, origin=None, passkey_proof=None, eds_proof=None,
+):
+    """Исполняет платёж только после явного подтверждения, ЭЦП и с уникальным ключом идемпотентности."""
     if confirmed is not True:
         raise ApiError("CONFIRMATION_REQUIRED", "Платёж не исполнен: нужно явное подтверждение пользователя.", 400)
     if not idempotency_key or len(idempotency_key) > 80:
@@ -475,7 +478,12 @@ def confirm_payment(payment_id, client_id, idempotency_key, confirmed, *, origin
         if Payment.objects.filter(idempotency_key=idempotency_key).exists():
             raise ApiError("IDEMPOTENCY_KEY_REUSED", "Ключ идемпотентности уже использован.", 409)
 
-        signature = verify_payment(payment, idempotency_key, origin, passkey_proof)
+        # ЭЦП сильнее пароля/ключа доступа и заменяет их, если у клиента выпущен ключ.
+        # Проверка идёт до любой смены статуса и списания.
+        eds_signature = eds.verify_payment(payment, idempotency_key, eds_proof)
+        signature = None
+        if eds_signature is None:
+            signature = verify_passkey_payment(payment, idempotency_key, origin, passkey_proof)
         # Остаток и лимиты могли измениться после подготовки черновика.
         if payment.kind == PaymentKind.INTERNAL:
             checks, _ = validate_internal_transfer(
@@ -491,6 +499,8 @@ def confirm_payment(payment_id, client_id, idempotency_key, confirmed, *, origin
         if errors:
             validation_failure = errors[0]
         else:
+            if eds_signature:
+                audit(client_id, "PAYMENT_SIGNED_EDS", payment, **eds_signature)
             if signature:
                 audit(client_id, "PAYMENT_SIGNED_WEBAUTHN", payment, **signature)
             payment.idempotency_key = idempotency_key

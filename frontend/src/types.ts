@@ -79,6 +79,26 @@ export type Payment = {
   checks?: Check[];
 };
 
+export type EdsKey = {
+  id: string;
+  label: string;
+  algorithm: string;
+  fingerprint: string;
+  created_at: string;
+  active: boolean;
+};
+
+export type EdsOptions =
+  | { required: false }
+  | {
+      required: true;
+      key_id: string;
+      fingerprint: string;
+      algorithm: string;
+      document: string;
+      digest_sha256: string;
+    };
+
 export type CurrencyRate = {
   code: string;
   name: string;

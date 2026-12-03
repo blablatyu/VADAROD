@@ -128,6 +128,19 @@ class ConversationGroundedTests(SimpleTestCase):
         text = "Перевод готов, счёт BY99BPSB30121962750139330010."
         self.assertFalse(narration.conversation_grounded(text, "FINANCE_QA"))
 
+    def test_allows_illustrative_money_in_finance_answer(self):
+        text = (
+            "Инфляция — это рост общего уровня цен. Если товар стоил 100 рублей, "
+            "со временем он может подорожать."
+        )
+        self.assertTrue(narration.conversation_grounded(text, "FINANCE_QA"))
+
+    def test_rejects_money_in_small_talk(self):
+        self.assertFalse(narration.conversation_grounded("Рад помочь, вот 100 рублей.", "CHAT"))
+
+    def test_rejects_invented_client_balance(self):
+        self.assertFalse(narration.conversation_grounded("У вас 500 BYN на счету.", "FINANCE_QA"))
+
 
 @override_settings(LLM_PROVIDER="ollama", LLM_NARRATION=True)
 class NarrateTests(SimpleTestCase):

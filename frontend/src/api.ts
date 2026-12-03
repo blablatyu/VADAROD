@@ -7,10 +7,13 @@ import type {
   Client,
   Contact,
   ContactFields,
+  EdsKey,
+  EdsOptions,
   Payment,
   RatesResponse,
   SpeechStatus,
 } from "./types";
+import { signEdsDocument } from "./eds";
 
 export class ApiError extends Error {
   code: string;
@@ -99,6 +102,21 @@ export const api = {
   payment: (clientId: number, id: string) =>
     request<Payment>(`/v1/payments/${id}?client_id=${clientId}`),
   paymentPasskey: () => request<{ enrolled: boolean }>("/v1/payment-passkey"),
+  edsKeys: (clientId: number) =>
+    request<{ keys: EdsKey[] }>(`/v1/eds/keys?client_id=${clientId}`),
+  registerEdsKey: (
+    clientId: number,
+    publicJwk: { kty: "EC"; crv: "P-256"; x: string; y: string },
+    label = "Демо-ЭЦП",
+  ) =>
+    request<{ key: EdsKey }>("/v1/eds/keys", {
+      method: "POST",
+      body: JSON.stringify({ client_id: clientId, public_jwk: publicJwk, label }),
+    }),
+  revokeEdsKey: (clientId: number, keyId: string) =>
+    request<{ key: EdsKey }>(`/v1/eds/keys/${encodeURIComponent(keyId)}?client_id=${clientId}`, {
+      method: "DELETE",
+    }),
   enrollPaymentPasskey: async (password: string) => {
     const { token, options } = await request<{ token: string; options: PublicKeyCredentialCreationOptionsJSON }>(
       "/v1/payment-passkey/options", { method: "POST", body: JSON.stringify({ payment_password: password }) },
@@ -110,7 +128,46 @@ export const api = {
       method: "POST", body: JSON.stringify({ token, credential }),
     });
   },
-  confirm: async (clientId: number, id: string, idempotencyKey: string, updatedAt: string) => {
+  confirm: async (
+    clientId: number,
+    id: string,
+    idempotencyKey: string,
+    updatedAt: string,
+    eds?: { keyId: string; passphrase: string },
+  ) => {
+    const edsOptions = await request<EdsOptions>(`/v1/payments/${id}/eds-options`, {
+      method: "POST",
+      body: JSON.stringify({
+        client_id: clientId,
+        confirmation_key: idempotencyKey,
+        updated_at: updatedAt,
+        key_id: eds?.keyId,
+      }),
+    });
+    if (edsOptions.required) {
+      if (!eds) {
+        throw new ApiError("EDS_LOCAL_KEY", "На этом устройстве нет ключа ЭЦП. Выпустите ключ или откройте устройство с ним.");
+      }
+      if (eds.keyId !== edsOptions.key_id) {
+        throw new ApiError("EDS_KEY_CHANGED", "Действующий ключ ЭЦП изменился. Обновите страницу и подпишите заново.");
+      }
+      let signature: string;
+      try {
+        signature = await signEdsDocument(clientId, eds.keyId, edsOptions.document, eds.passphrase);
+      } catch (err) {
+        throw new ApiError("EDS_SIGN_LOCAL", err instanceof Error ? err.message : "Не удалось подписать платёж.");
+      }
+      return request<Payment>(`/v1/payments/${id}/confirm`, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({
+          client_id: clientId,
+          confirmed: true,
+          eds_proof: { key_id: eds.keyId, signature },
+        }),
+      });
+    }
+
     const challenge = await request<
       { required: false } | { required: true; token: string; options: PublicKeyCredentialRequestOptionsJSON }
     >(`/v1/payments/${id}/signature-options`, {

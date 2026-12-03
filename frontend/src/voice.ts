@@ -22,6 +22,10 @@ type RecognitionLike = {
 
 type RecognitionCtor = new () => RecognitionLike;
 
+type RecognitionCtorWithAvailability = RecognitionCtor & {
+  available?: (options: { langs: string[]; processLocally?: boolean }) => Promise<string>;
+};
+
 export type VoiceInputHandlers = {
   onStart?: () => void;
   onInterim?: (text: string) => void;
@@ -121,12 +125,24 @@ export function startVoiceInput(handlers: VoiceInputHandlers): VoiceInputSession
   let current: RecognitionLike | null = null;
   let session = 0;
   let closed = false;
+  let stopped = false;
 
   function launch(useLocal: boolean) {
+    if (closed || stopped) return;
     const token = ++session;
     const rec = new Recognition();
     let restarting = false;
+    let started = false;
+    let gotResult = false;
+    let failed = false;
+    let watchdog: number | null = null;
     current = rec;
+    const clearWatchdog = () => {
+      if (watchdog !== null) {
+        window.clearTimeout(watchdog);
+        watchdog = null;
+      }
+    };
     const localSupported = "processLocally" in rec || "processLocally" in Recognition.prototype;
     if (localSupported) {
       try {
@@ -143,9 +159,14 @@ export function startVoiceInput(handlers: VoiceInputHandlers): VoiceInputSession
     rec.interimResults = true;
     rec.maxAlternatives = 1;
     let finalText = "";
-    rec.onstart = () => { if (token === session) handlers.onStart?.(); };
+    rec.onstart = () => {
+      started = true;
+      clearWatchdog();
+      if (token === session) handlers.onStart?.();
+    };
     rec.onresult = (event) => {
       if (token !== session) return;
+      gotResult = true;
       let interim = "";
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const result = event.results[index];
@@ -163,17 +184,25 @@ export function startVoiceInput(handlers: VoiceInputHandlers): VoiceInputSession
     };
     rec.onspeechend = () => { if (token === session) rec.stop(); };
     rec.onnomatch = () => {
+      failed = true;
       if (token === session) handlers.onError("Не разобрал фразу. Повторите чуть ближе к микрофону.");
     };
     rec.onerror = (event) => {
       if (token !== session) return;
+      failed = true;
+      clearWatchdog();
       // Локальному режиму нужен языковой пакет: если русского нет, повторяем
       // через обычное распознавание браузера — как работало раньше.
-      if (useLocal && (event.error === "language-not-supported" || event.error === "network")) {
+      if (useLocal && !stopped && (
+        event.error === "language-not-supported"
+        || event.error === "network"
+        || event.error === "service-not-allowed"
+        || event.error === "not-supported"
+      )) {
         restarting = true;
         try { rec.abort(); } catch { /* Запись уже остановлена. */ }
         window.setTimeout(() => {
-          if (!closed && token === session) launch(false);
+          if (token === session) launch(false);
         }, 0);
         return;
       }
@@ -181,12 +210,36 @@ export function startVoiceInput(handlers: VoiceInputHandlers): VoiceInputSession
       if (message) handlers.onError(message);
     };
     rec.onend = () => {
-      if (token === session && !restarting) handlers.onEnd();
+      clearWatchdog();
+      if (token !== session || restarting) return;
+      handlers.onEnd();
+      // Chrome может закончить запись без результата и без ошибки (например,
+      // когда сервис распознавания не ответил). Не оставляем пользователя
+      // в тишине: просим повторить или ввести текст.
+      if (!closed && !stopped && !gotResult && !failed) {
+        handlers.onError("Не разобрал фразу. Повторите чуть ближе к микрофону.");
+      }
     };
+    // Страховка от браузеров, где локальное распознавание «висит» без событий
+    // (языковой пакет не установлен, но processLocally уже доступен).
+    watchdog = window.setTimeout(() => {
+      if (token !== session || started) return;
+      if (useLocal && !stopped) {
+        restarting = true;
+        try { rec.abort(); } catch { /* Запись уже остановлена. */ }
+        launch(false);
+        return;
+      }
+      try { rec.abort(); } catch { /* Запись уже остановлена. */ }
+      if (!stopped && !closed) {
+        handlers.onError("Не удалось запустить распознавание. Разрешите микрофон и повторите.");
+      }
+    }, useLocal ? 3000 : 12000);
     try {
       rec.start();
     } catch {
-      if (useLocal) {
+      clearWatchdog();
+      if (useLocal && !stopped) {
         launch(false);
         return;
       }
@@ -194,9 +247,25 @@ export function startVoiceInput(handlers: VoiceInputHandlers): VoiceInputSession
     }
   }
 
-  launch(true);
+  // Офлайн-режим Chrome работает только с установленным языковым пакетом.
+  // Если пакет лишь доступен для скачивания, сразу слушаем через сеть, иначе
+  // первый запуск теряет начало фразы, пока Chrome безуспешно стартует офлайн.
+  const available = (Recognition as RecognitionCtorWithAvailability).available;
+  if (typeof available === "function") {
+    Promise.resolve()
+      .then(() => available.call(Recognition, { langs: ["ru-RU"], processLocally: true }))
+      .then((state) => { !closed && !stopped && launch(state === "available"); })
+      .catch(() => { !closed && !stopped && launch(false); });
+  } else {
+    launch("processLocally" in Recognition.prototype);
+  }
+
   return {
-    stop: () => current?.stop(),
+    stop: () => {
+      stopped = true;
+      if (current) current.stop();
+      else closed = true;
+    },
     abort: () => {
       closed = true;
       current?.abort();

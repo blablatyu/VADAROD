@@ -418,8 +418,17 @@ button.settings-item:hover { background: var(--raised); }
 .step-meta { font-size: .68rem; color: var(--muted); overflow-wrap: anywhere; }
 .chips { display: flex; gap: 7px; flex-wrap: wrap; }
 .draft-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.payment-password { display: grid; gap: 6px; margin-block: 10px; font-size: .82rem; }
-.payment-password input { width: 100%; min-width: 0; }
+.eds-panel {
+  display: grid; gap: 8px; margin-block: 12px; padding: 12px;
+  border: 1px solid var(--border); border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+.eds-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.eds-title { font-size: .8rem; font-weight: 750; letter-spacing: .01em; }
+.eds-issued { margin: 0; color: var(--accent); font-size: .75rem; overflow-wrap: anywhere; }
+.eds-passphrase { display: grid; gap: 6px; font-size: .82rem; color: var(--muted); }
+.eds-passphrase input { width: 100%; min-width: 0; }
+.eds-panel .hint, .eds-panel .check { margin: 0; }
 .chip { border-radius: 999px; border: 1px solid var(--border); background: var(--surface); padding: 8px 10px; font-size: .76rem; }
 .chip:hover { background: var(--raised); }
 .composer { flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 4px 0 0; }

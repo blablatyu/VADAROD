@@ -84,3 +84,26 @@ class PaymentPasskey(models.Model):
     credential_id = models.BinaryField()
     public_key = models.BinaryField()
     sign_count = models.PositiveBigIntegerField()
+
+
+def new_eds_key_id():
+    return f"eds_{uuid.uuid4().hex[:16]}"
+
+
+class PaymentEdsKey(models.Model):
+    """Публичная часть демо-ЭЦП. Приватный ключ остаётся в браузере пользователя."""
+
+    ALGORITHM = "ECDSA_P256_SHA256"
+
+    id = models.CharField(max_length=40, primary_key=True, default=new_eds_key_id)
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="eds_keys")
+    label = models.CharField(max_length=80, default="Демо-ЭЦП")
+    algorithm = models.CharField(max_length=40, default=ALGORITHM)
+    public_jwk = models.JSONField()
+    fingerprint = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["client", "revoked_at"])]

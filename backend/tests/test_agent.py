@@ -59,6 +59,31 @@ class ParserTests(SimpleTestCase):
         self.assertEqual(intent["counterparty_query"], "альфа")
         self.assertEqual(intent["amount"], "100")
 
+    def test_colloquial_filler_and_currency_typo_do_not_leak_into_name(self):
+        intent = parser.parse("ну раз такое дело, переведи маме 5000 бун")
+        self.assertEqual(intent["intent"], "PREPARE_PAYMENT")
+        self.assertEqual(intent["counterparty_query"], "Мама")
+        self.assertEqual(intent["amount"], "5000")
+        self.assertEqual(intent["currency"], "BYN")
+
+    def test_unknown_currency_is_not_part_of_recipient_name(self):
+        intent = parser.parse("переведи 10 мандаринов на альфу")
+        self.assertEqual(intent["intent"], "PREPARE_PAYMENT")
+        self.assertEqual(intent["amount"], "10")
+        self.assertEqual(intent["unknown_currency"], "мандаринов")
+        self.assertIsNone(intent["currency"])
+        self.assertEqual(intent["counterparty_query"], "альфу")
+
+    def test_recipient_before_account_is_not_unknown_currency(self):
+        intent = parser.parse("переведи 10 альфе на карту")
+        self.assertIsNone(intent["unknown_currency"])
+        self.assertEqual(intent["counterparty_query"], "альфе")
+
+    def test_known_currency_words_are_not_reported_as_unknown(self):
+        for text in ("переведи 10 долларов на альфу", "переведи 10 рублей на альфу"):
+            with self.subTest(text=text):
+                self.assertIsNone(parser.parse(text)["unknown_currency"])
+
     def test_period_is_not_treated_as_purpose(self):
         intent = parser.parse("покажи операции за последние 7 дней")
         self.assertEqual(intent["intent"], "TRANSACTIONS")
@@ -671,6 +696,73 @@ class AgentFlowTests(TestCase):
         self.assertTrue(reply["clarification"])
         self.assertIsNone(reply["draft"])
 
+    def test_unknown_currency_gets_actionable_reply_without_contact_form(self):
+        reply = self._say("переведи 10 мандаринов на альфу")
+        self.assertEqual(reply["error"], "UNSUPPORTED_CURRENCY")
+        self.assertIn("Валюта «мандаринов» не найдена", reply["reply"])
+        self.assertIn("BYN", reply["reply"])
+        self.assertTrue(reply["clarification"])
+        self.assertIsNone(reply["draft"])
+        self.assertNotIn("contact_form", reply)
+
+    def test_unknown_currency_follow_up_accepts_supported_currency(self):
+        self._say("переведи 10 мандаринов на альфу")
+        reply = self._say("10 BYN")
+        self.assertNotEqual(reply["error"], "UNSUPPORTED_CURRENCY")
+        self.assertNotIn("не найдена", reply["reply"])
+
+    def test_stop_cancels_pending_payment_after_contact_form(self):
+        self._say("переведи ооо Ноунейм 100")
+        form = self._say("Добавить контакт Ноунейм")
+        self.assertEqual(form["contact_form"], {"name": "Ноунейм"})
+
+        stopped = self._say("стоп")
+
+        self.assertIn("Остановил", stopped["reply"])
+        self.assertNotIn("Уточните", stopped["reply"])
+        self.assertEqual(stopped["mode"], "demo-rules")
+        self.assertIsNone(stopped.get("contact_form"))
+        self.assertIsNone(stopped["draft"])
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.pending, {})
+
+    def test_stop_cancels_contact_proposal_without_saving_it(self):
+        from banking.services import search_counterparties
+
+        self._say("Добавить контакт ООО Стоп; УНП 900000001; IBAN BY00TEST00000000000000000001")
+        self.session.refresh_from_db()
+        self.assertIn("new_contact", self.session.memory)
+
+        stopped = self._say("стоп")
+
+        self.assertIn("Ничего не отправлено и не сохранено", stopped["reply"])
+        self.session.refresh_from_db()
+        self.assertNotIn("new_contact", self.session.memory)
+        self.assertFalse(search_counterparties(20, "ООО Стоп"))
+
+    def test_stop_cancels_reminder_setup(self):
+        self._say("Напомни оплатить аренду")
+        self.session.refresh_from_db()
+        self.assertIn("reminder_missing_date", self.session.memory)
+
+        stopped = self._say("стоп")
+
+        self.assertIn("Остановил", stopped["reply"])
+        self.session.refresh_from_db()
+        self.assertNotIn("reminder_missing_date", self.session.memory)
+        self.assertNotIn("reminder_preview", self.session.memory)
+
+    def test_stop_does_not_cancel_or_execute_existing_draft(self):
+        draft = self._say("переведи 10 BYN на ООО Альфа за тест")["draft"]
+        before = self._balance()
+
+        stopped = self._say("стоп")
+
+        self.assertIn("черновик", stopped["reply"])
+        self.assertIsNone(stopped["draft"])
+        self.assertEqual(Payment.objects.get(pk=draft["id"]).status, PaymentStatus.AWAITING_CONFIRMATION)
+        self.assertEqual(self._balance(), before)
+
     def test_search_falls_back_to_single_informative_word(self):
         reply = self._say("оплати альфа банк 100 за аренду")
         self.assertIsNotNone(reply["draft"], reply["reply"])
@@ -847,6 +939,28 @@ class AgentFlowTests(TestCase):
         self.assertIsNotNone(reply["draft"], reply["reply"])
         self.assertIn("подтверд", reply["reply"].lower())
 
+    def test_colloquial_payment_command_creates_draft(self):
+        from banking.services import create_demo_contact
+
+        create_demo_contact(20, "Мама", "900000120", "BY00TEST00000000000000000120")
+        before = Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance
+
+        reply = self._say("ну раз такое дело, переведи маме 5000 бун")
+
+        self.assertNotIn("вне моей роли", reply["reply"])
+        self.assertNotIn("Контакт не найден", reply["reply"])
+        self.assertIn("5000", reply["reply"])
+        self.assertIn("назначение", reply["reply"])
+        self.assertIsNone(reply["draft"])
+
+        draft_reply = self._say("за подарок")
+
+        self.assertIsNotNone(draft_reply["draft"], draft_reply["reply"])
+        self.assertEqual(draft_reply["draft"]["recipient_name"], "Мама")
+        self.assertEqual(draft_reply["draft"]["amount"], "5000.00")
+        self.assertEqual(draft_reply["draft"]["currency"], "BYN")
+        self.assertEqual(Account.objects.get(client_id=CLIENT_20, iban=ALFA_ACCOUNT).balance, before)
+
     def test_banking_scheme_question_returns_scheme_answer(self):
         reply = self._say("как проходит платёж")
 
@@ -918,6 +1032,133 @@ class AgentFlowTests(TestCase):
         responder.assert_called_once()
 
     @override_settings(LLM_PROVIDER="ollama")
+    def test_unknown_finance_question_gets_free_form_answer(self):
+        answer = (
+            "Я виртуальный помощник: помогаю с банковскими и финансовыми задачами "
+            "и не работаю в конкретном отделении."
+        )
+        with (
+            patch("agent.llm.plan", return_value={"intent": "UNKNOWN"}),
+            patch("agent.llm.answer", return_value=answer) as responder,
+        ):
+            reply = self._say("на какой банк ты работаешь")
+
+        self.assertEqual(reply["mode"], "local-llm")
+        self.assertEqual(reply["intent"], "FINANCE_QA")
+        self.assertEqual(reply["reply"], answer)
+        self.assertNotIn("Уточните", reply["reply"])
+        responder.assert_called_once()
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_wrong_out_of_scope_plan_for_bank_question_is_overridden(self):
+        answer = "Я виртуальный помощник и помогаю с банковскими задачами."
+        with (
+            patch("agent.llm.plan", return_value={"intent": "OUT_OF_SCOPE"}),
+            patch("agent.llm.answer", return_value=answer) as responder,
+        ):
+            reply = self._say("на какой банк ты работаешь")
+
+        self.assertEqual(reply["mode"], "local-llm")
+        self.assertEqual(reply["intent"], "FINANCE_QA")
+        self.assertEqual(reply["reply"], answer)
+        responder.assert_called_once()
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_question_about_stuck_transfer_does_not_start_payment(self):
+        answer = (
+            "Если перевод не проходит, проверьте его статус в разделе платежей "
+            "и при необходимости создайте новый черновик."
+        )
+        with (
+            patch("agent.llm.plan", return_value={"intent": "PREPARE_PAYMENT"}),
+            patch("agent.llm.answer", return_value=answer) as responder,
+        ):
+            reply = self._say("что делать если перевод завис")
+
+        self.assertEqual(reply["mode"], "local-llm")
+        self.assertEqual(reply["intent"], "FINANCE_QA")
+        self.assertEqual(reply["reply"], answer)
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"], [])
+        self.assertNotIn("Контакт не найден", reply["reply"])
+        responder.assert_called_once()
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_refusal_to_transfer_creates_no_draft(self):
+        with patch("agent.llm.plan", side_effect=AssertionError("refusal is not a payment command")):
+            reply = self._say("я не хочу ничего переводить")
+
+        self.assertIn("ничего не перевожу", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"], [])
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_transfer_topic_question_is_answered_without_contact_lookup(self):
+        with patch("agent.llm.plan", return_value={"intent": "TRANSFER_GUIDE"}) as model:
+            reply = self._say("что ты знаешь о переводах")
+
+        model.assert_called_once()
+        self.assertIn("Новый платёж", reply["reply"])
+        self.assertNotIn("Контакт не найден", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"], [])
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_clear_payment_command_still_creates_draft(self):
+        with patch("agent.llm.plan", side_effect=AssertionError("explicit command is handled locally")):
+            reply = self._say("переведи 100 BYN ООО Альфа за канцтовары")
+
+        self.assertIsNotNone(reply["draft"])
+        self.assertEqual(reply["draft"]["amount"], "100.00")
+        self.assertEqual(reply["draft"]["recipient_name"], "ООО Альфа")
+        self.assertEqual(reply["draft"]["status"], PaymentStatus.AWAITING_CONFIRMATION)
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_leading_question_word_with_command_still_creates_draft(self):
+        with patch("agent.llm.plan", return_value={"intent": "PREPARE_PAYMENT"}):
+            reply = self._say("что ж, переведи 42 BYN ООО Альфа за бумагу")
+
+        self.assertIsNotNone(reply["draft"])
+        self.assertEqual(reply["draft"]["amount"], "42.00")
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_how_to_question_with_amount_does_not_create_draft(self):
+        with patch("agent.llm.plan", side_effect=AssertionError("guide is answered locally")):
+            reply = self._say("как перевести 500 маме")
+
+        self.assertIn("Новый платёж", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"], [])
+
+    @override_settings(LLM_PROVIDER="none")
+    def test_demo_mode_answers_transfer_question_without_lookup(self):
+        for text in ("что делать если перевод завис", "что ты знаешь о переводах"):
+            with self.subTest(text=text):
+                reply = self._say(text)
+                self.assertIn("Новый платёж", reply["reply"])
+                self.assertNotIn("Контакт не найден", reply["reply"])
+                self.assertIsNone(reply["draft"])
+                self.assertEqual(reply["steps"], [])
+
+    @override_settings(LLM_PROVIDER="none")
+    def test_demo_mode_refusal_is_acknowledged(self):
+        reply = self._say("я не хочу ничего переводить")
+
+        self.assertIn("ничего не перевожу", reply["reply"])
+        self.assertIsNone(reply["draft"])
+        self.assertEqual(reply["steps"], [])
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_transfer_guide_is_not_rewritten_by_narration(self):
+        with patch("agent.narration.narrate") as narrate:
+            reply = self._say("как перевести на ип")
+
+        narrate.assert_not_called()
+        self.assertEqual(reply["reply"], knowledge.answer("TRANSFER_GUIDE"))
+        self.assertIn("ИП", reply["reply"])
+        self.assertNotIn("маме", reply["reply"])
+
+    @override_settings(LLM_PROVIDER="ollama")
     def test_model_decline_is_used_for_out_of_scope_question(self):
         answer = "Это вопрос вне моей роли: я помогаю только с банковскими и финансовыми задачами."
         with (
@@ -974,6 +1215,22 @@ class AgentFlowTests(TestCase):
         self.assertEqual(reply["intent"], "FINANCE_QA")
         self.assertNotIn("10 лет", reply["reply"])
         self.assertEqual(responder.call_count, 3)
+
+    @override_settings(LLM_PROVIDER="ollama")
+    def test_finance_answer_with_illustrative_number_is_accepted(self):
+        answer = (
+            "Инфляция — это рост общего уровня цен. Например, товар за 100 рублей "
+            "со временем может подорожать."
+        )
+        with (
+            patch("agent.llm.plan", return_value={"intent": "FINANCE_QA"}),
+            patch("agent.llm.answer", return_value=answer) as responder,
+        ):
+            reply = self._say("что такое инфляция")
+
+        self.assertEqual(reply["mode"], "local-llm")
+        self.assertEqual(reply["reply"], answer)
+        responder.assert_called_once()
 
     def test_banking_questions_are_answered_instead_of_out_of_scope(self):
         rent = self._say("Сколько я заплатил за аренду?")

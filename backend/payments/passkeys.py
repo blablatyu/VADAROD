@@ -1,4 +1,3 @@
-import hashlib
 import json
 import secrets
 from urllib.parse import urlsplit
@@ -18,6 +17,7 @@ from webauthn.helpers.structs import (
 
 from common.http import ApiError
 
+from .documents import payment_digest, payment_document
 from .models import PaymentPasskey
 
 _TTL = 120
@@ -80,26 +80,13 @@ def register(origin, token, credential):
         raise ApiError("PASSKEY_ALREADY_SET", "Ключ доступа уже подключён.", 409)
 
 
-def _document(payment, key):
-    fields = (
-        "id", "client_id", "kind", "status", "account_iban", "counterparty_id",
-        "recipient_name", "recipient_unp", "recipient_iban", "amount", "currency",
-        "source_amount", "source_currency", "exchange_rate", "rate_date", "rate_source", "purpose", "updated_at",
-    )
-    return {**{field: str(getattr(payment, field)) for field in fields}, "confirmation_key": key}
-
-
-def _digest(document):
-    return hashlib.sha256(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")).digest()
-
-
 def payment_options(origin, payment, key):
     passkey = PaymentPasskey.objects.filter(pk=1).first()
     if not passkey:
         return {"required": False}
     rp_id = _origin(origin)
-    document = _document(payment, key)
-    digest = _digest(document)
+    document = payment_document(payment, key)
+    digest = payment_digest(document)
     options = generate_authentication_options(
         rp_id=rp_id, challenge=secrets.token_bytes(32) + digest, timeout=_TTL * 1000,
         allow_credentials=[PublicKeyCredentialDescriptor(id=bytes(passkey.credential_id))],
@@ -115,8 +102,8 @@ def verify_payment(payment, key, origin, proof):
     if not isinstance(proof, dict):
         raise ApiError("PASSKEY_REQUIRED", "Подтвердите платёж ключом доступа.", 403)
     rp_id = _origin(origin)
-    document = _document(payment, key)
-    digest = _digest(document)
+    document = payment_document(payment, key)
+    digest = payment_digest(document)
     token = proof.get("token")
     challenge, credential_id = _load(token, digest, origin)
     if credential_id != bytes(passkey.credential_id):

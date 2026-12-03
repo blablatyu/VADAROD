@@ -532,7 +532,7 @@ export function Chat({ clientId, prompt, voiceUri, voiceRate, serverVoiceAvailab
                 <div className="bubble bubble-assistant">{m.reply.reply_details}</div>
               </details>
             )}
-            {m.reply.mode === "llm-fallback" && <p className="hint">Модель недоступна. Ответ сформирован в демо-режиме.</p>}
+            {m.reply.mode === "llm-fallback" && <p className="hint">Модель не ответила — ответ собран по демо-правилам. На платежи это не влияет.</p>}
             {m.reply.steps.length > 0 && showSteps && <StepTimeline steps={m.reply.steps} />}
             {m.reply.draft && (
               <DraftCard clientId={clientId} draft={m.reply.draft} onUpdate={updateDraft} />

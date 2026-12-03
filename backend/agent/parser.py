@@ -46,15 +46,30 @@ NAME_RE = re.compile(
 )
 QUOTED_RE = re.compile(r"[«\"']([A-Za-zА-Яа-яЁё0-9][^»\"']{1,40})[»\"']")
 MONEY_SUFFIX = (
-    r"BYN|RUB|USD|EUR|PLN|CNY|GBP|₽|€|\$|бел\.?\s*руб\w*|руб(?:л[а-я]*)?|"
+    r"BYN|RUB|USD|EUR|PLN|CNY|GBP|₽|€|\$|бел\.?\s*руб\w*|бун\w*|руб(?:л[а-я]*)?|"
     r"дол+ар\w*|бакс\w*|евро|юан\w*|фунт\w*|злот\w*|р[укс]?пи\w*|[рp]"
 )
 # Опечатки в названии валюты после суммы: «50 ркпиц» не должны попадать в имя контрагента.
 CURRENCY_WORD_RE = re.compile(
-    r"^(?:руб(?:л[а-я]*)?|дол+ар[а-я]*|бакс[а-я]*|евро|юан[а-я]*|фунт[а-я]*|"
+    r"^(?:руб(?:л[а-я]*)?|бун[а-я]*|дол+ар[а-я]*|бакс[а-я]*|евро|юан[а-я]*|фунт[а-я]*|"
     r"злот[а-я]*|р[укс]?пи[а-я]*)$",
     re.IGNORECASE,
 )
+# Незнакомое название валюты между суммой и получателем: «10 мандаринов на альфу».
+# Слово перед счётом считаем получателем: «10 альфе на карту».
+UNKNOWN_CURRENCY_RE = re.compile(
+    r"(?<![\w.,])(?:[-−]?(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+))(?:[.,]\d+)?"
+    r"\s+([А-Яа-яЁёA-Za-z][А-Яа-яЁёA-Za-z\-]{2,})"
+    r"\s+(?:на|для|получател\w*)\s+"
+    r"(?:(?:мою|мой|моего|моей|свою|свой|своего|своей)\s+)?"
+    r"[«\"]?([А-Яа-яЁёA-Za-z0-9][А-Яа-яЁёA-Za-z0-9\-]*)",
+    re.IGNORECASE,
+)
+KNOWN_CURRENCY_CODES = {"BYN", "RUB", "USD", "EUR", "PLN", "CNY", "GBP", "INR"}
+GENERIC_ACCOUNT_WORDS = {
+    "карта", "карту", "карты", "карте", "картой", "картою",
+    "счет", "счету", "счета", "счетом", "счете", "счетов", "счетам",
+}
 AMOUNT_RE = re.compile(
     rf"(?<![\w.,])([-−]?(?:\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+|\d+))(?:[.,](\d+))?"
     rf"(?:\s*({MONEY_SUFFIX})(?!\w)|(?!\w|[.,]\d))",
@@ -92,7 +107,7 @@ STOPWORDS = {
     # разговорные заполнители: «кароче переведи на альфа» — не часть имени получателя
     "кароче", "короче", "типа", "вообще", "значит", "просто", "ладно",
     "давай", "давайте", "окей", "слушай", "слушайте", "извини", "извините",
-    "так", "вот",
+    "так", "вот", "ну", "раз", "такое", "дело",
     # вопрос и служебные слова: «сколько я заплатил» — не имя получателя
     "сколько", "сколко", "как", "какой", "какая", "какие", "каких", "каком", "какую",
     "когда", "где", "куда", "откуда", "почему", "зачем", "кто", "что", "чем", "это",
@@ -112,6 +127,22 @@ STOPWORDS = {
 def _norm(text):
     """Нормализация для сравнений: регистр и «ё» → «е» (иначе «не прошёл» не ловится)."""
     return (text or "").strip().lower().replace("ё", "е")
+
+
+def _unknown_currency(text):
+    """Название валюты вне поддерживаемого списка: «10 мандаринов на альфу».
+
+    Если после «на» идёт счёт, а не получатель, слово перед ним — не валюта:
+    «переведи 10 альфе на карту» остаётся переводом контакту «альфе».
+    """
+    for match in UNKNOWN_CURRENCY_RE.finditer(text):
+        word, target = match.group(1), _norm(match.group(2))
+        if target in GENERIC_ACCOUNT_WORDS:
+            continue
+        if CURRENCY_WORD_RE.match(word) or word.upper() in KNOWN_CURRENCY_CODES:
+            continue
+        return word
+    return None
 
 
 # Числа словами: распознавание речи часто возвращает «две тысячи пятьсот рублей»
@@ -370,6 +401,7 @@ def parse(text):
         "intent": "UNKNOWN",
         "amount": None,
         "currency": None,
+        "unknown_currency": None,
         "counterparty_query": None,
         "counterparty_id": None,
         "uses_previous_counterparty": bool(
@@ -482,8 +514,10 @@ def parse(text):
         result["currency"] = "PLN"
     elif re.search(r"\bрупи\w*", low):
         result["currency"] = "INR"
-    elif re.search(r"\bбел(?:орусск\w*)?\.?\s*руб", low):
+    elif re.search(r"\bбел(?:орусск\w*)?\.?\s*руб|\bбун\b", low):
         result["currency"] = "BYN"
+    if result["currency"] is None:
+        result["unknown_currency"] = _unknown_currency(t)
     result["purpose"] = _purpose(t)
     if edit_requested:
         purpose_match = re.search(
@@ -624,6 +658,11 @@ def parse(text):
         result["counterparty_id"] = None
     if result["intent"] in ("FIND_COUNTERPARTY", "PREPARE_PAYMENT", "DELETE_CONTACT") and not result["counterparty_query"]:
         result["counterparty_query"] = _bare_name(t)
+    if result["unknown_currency"] and result["counterparty_query"]:
+        result["counterparty_query"] = re.sub(
+            rf"(?<!\w){re.escape(result['unknown_currency'])}(?!\w)", " ",
+            result["counterparty_query"], flags=re.IGNORECASE,
+        ).strip() or None
     if result["intent"] in {"PREPARE_PAYMENT", "FIND_COUNTERPARTY"} and _norm(result["counterparty_query"]) in {"маме", "маму", "мамы"}:
         result["counterparty_query"] = "Мама"
     if result["intent"] == "TRANSACTIONS" and not (result["counterparty_query"] or result["counterparty_id"]):

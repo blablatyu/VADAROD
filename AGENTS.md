@@ -6,15 +6,14 @@ Build and maintain a polished demonstration MVP of an AI assistant for an indivi
 This is a **simulation only**. Never connect to a real bank, move real money, or present mock results as real financial activity.
 
 ## Token and context budget
-- Start with a compact reconnaissance: `pwd`, shallow directory tree, `git status --short`, project manifests, README, and existing tests. Do not dump the whole repository.
-- Exclude `node_modules`, `.venv`, `venv`, `dist`, `build`, coverage, caches, generated files, lockfiles, binaries, and databases from broad searches unless directly relevant.
-- Use targeted search (`rg`) and read only the files needed for the current task. Never read every source file by default.
-- Do not repeatedly rediscover architecture. Keep a short working map in the session: stack, run/test commands, key entry points, API routes, data models, and relevant files. Refresh it only when code changes invalidate it.
-- Prefer concise command output. Use summaries, focused diffs, and test filters; do not paste huge logs or generated output into context.
-- Do not restate this file or the entire project plan in every response. Report only new findings, changed files, test results, and blockers.
-- Before changing code, identify the smallest coherent set of files. Make focused patches; avoid unrelated refactors, mass formatting, dependency churn, and speculative abstractions.
+- No hard context cap: read as much of the codebase as the task needs, including whole files and several related modules, when that improves correctness.
+- Keep excluding `node_modules`, `.venv`, `venv`, `dist`, `build`, coverage, caches, generated files, lockfiles, binaries, and databases from broad searches unless directly relevant.
+- Use targeted search (`rg`) when it is faster, but do not avoid reading files out of token fear.
+- Do not dump huge command logs or generated output into context; use summaries, focused diffs, and test filters.
+- Do not restate this file or the entire project plan in every response.
+- Make focused patches; avoid unrelated refactors, mass formatting, dependency churn, and speculative abstractions.
 - Reuse the repository's existing stack, conventions, components, and dependencies. Do not replace working infrastructure just because another stack is preferred.
-- Ask a question only when a missing decision blocks safe implementation. Otherwise choose a sensible, reversible default and document it briefly.
+- Ask a question only when a missing decision blocks implementation. Otherwise choose a sensible, reversible default and document it briefly.
 
 ## Working protocol
 1. Inspect the repository and current Git status before editing.
@@ -23,7 +22,6 @@ This is a **simulation only**. Never connect to a real bank, move real money, or
 4. After each slice, run the narrowest relevant test or check. Before finishing, run the full available test/build suite that is practical.
 5. Inspect the final diff. Do not overwrite user changes or revert unrelated work.
 6. If a command fails, diagnose and fix the root cause. Never claim success based on an unverified assumption.
-7. Finish with a compact handoff: what changed, how to run it, tests actually run and their results, and known limitations.
 
 ## Product requirements
 - Natural-language chat with understandable responses in Russian; keep user-facing wording clear and concise.
@@ -84,11 +82,4 @@ Test and handle: insufficient funds, unknown counterparty, invalid or zero/negat
 - Do not edit generated artifacts or lockfiles manually; use the package manager when dependency changes are necessary.
 
 ## Definition of done
-A task is done only when the requested behavior works end-to-end, relevant tests/checks pass (or an exact blocker is reported), the final diff contains no unrelated changes, and the handoff accurately describes what was verified.
-
-## Git and verification workflow
-1. Answer briefly; read files selectively instead of dumping the repository.
-2. Before editing code, run `git fetch` and check `git status -sb` and recent commits: a teammate may have pushed new work. Rebase or merge onto the fresh remote before changing files; never overwrite someone else's commits.
-3. After changing code, always run the project linter, build, and tests.
-4. If a check fails, fix the root cause and rerun until everything passes.
-5. Only after green checks run `git status`, `git diff`, then make a meaningful `git commit` and `git push` to the current branch. Never use `--force`; never push to `main`/`master` without explicit confirmation.
+A task is done only when the requested behavior works end-to-end, relevant tests/checks pass (or an exact blocker is reported), the final diff contains no unrelated changes, and the final summary accurately describes what was verified.

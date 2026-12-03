@@ -43,10 +43,12 @@ _ACTION_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _PERSONAL_DATA_RE = re.compile(
-    r"\b(?:ваш(?:его|ему|ем|им|его|ей)?|на\s+ваш(?:ем|ём)?)\s+"
+    r"\b(?:ваш(?:его|ему|ем|им|его|ей)?|на\s+ваш(?:ем|ём)?|у\s+вас\s+на)\s+"
     r"(?:сч[её]т\w*|баланс\w*|остат\w*|плат[её]ж\w*|перевод\w*)",
     re.IGNORECASE,
 )
+# «У вас 500 BYN» — выдуманный факт о клиенте, даже если рядом нет слова «счёт».
+_CLIENT_FACT_RE = re.compile(r"\bу\s+вас\b[^.!?]{0,24}\d", re.IGNORECASE)
 _FOREIGN_SCRIPT_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0600-\u06ff]"
 )
@@ -194,7 +196,11 @@ def conversation_grounded(text, intent):
         return False
     if _IBAN_RE.search(text) or _PAYMENT_ID_RE.search(text) or _CONTACT_ID_RE.search(text):
         return False
-    if _MONEY_RE.search(text) or _PERSONAL_DATA_RE.search(text):
+    # В объяснении допустимы иллюстративные суммы («товар стоил 100 рублей»),
+    # но не утверждения о балансе клиента и не обещания операций.
+    if _MONEY_RE.search(text) and intent != "FINANCE_QA":
+        return False
+    if _PERSONAL_DATA_RE.search(text) or _CLIENT_FACT_RE.search(text):
         return False
     if _ACTION_CLAIM_RE.search(text) or _success_claim(text):
         return False

@@ -800,6 +800,14 @@ def _offer_contact(intent, steps):
 
 
 def handle_prepare(session, intent, steps, counterparty=None, accounts=None):
+    if intent.get("unknown_currency"):
+        intent["_awaiting"] = "amount"
+        return _reply(
+            f"Валюта «{intent['unknown_currency']}» не найдена. "
+            f"Демо-переводы доступны в {settings.DEMO_CURRENCY}. "
+            f"Укажите сумму в {settings.DEMO_CURRENCY}, например «10 {settings.DEMO_CURRENCY}».",
+            steps, clarification=True, error="UNSUPPORTED_CURRENCY",
+        )
     parsed_amount = None
     currency = (intent["currency"] or settings.DEMO_CURRENCY).upper()
     if intent["amount"] is not None:
@@ -1548,6 +1556,13 @@ def _continue_request(text, intent, pending):
     if intent["intent"] == "FIND_COUNTERPARTY" and re.search(r"найди|реквизит|покажи|кто", parser._norm(text)):
         return intent
     extra = {key: value for key, value in intent.items() if key != "intent" and value}
+    # Незнакомая валюта снимается, как только пользователь назвал сумму в
+    # поддерживаемой валюте (или в валюте, которую разбор уже распознал).
+    if pending.get("unknown_currency") or extra.get("unknown_currency"):
+        if extra.get("currency") or (extra.get("amount") and not intent.get("unknown_currency")):
+            extra["unknown_currency"] = None
+        elif not extra.get("unknown_currency"):
+            extra["unknown_currency"] = pending["unknown_currency"]
     if pending.get("intent") == "INTERNAL_TRANSFER":
         awaiting = pending.get("_awaiting")
         if awaiting == "amount" and not extra.get("amount"):
@@ -1680,6 +1695,8 @@ def _remember_explanation(session, result):
 def _transfer_guide(session=None):
     result = _reply(knowledge.answer("TRANSFER_GUIDE"))
     result["suggestions"] = ["Подготовь перевод", "Покажи контакты"]
+    # Инструкция выверена; нарратор не должен подменять её деталями из истории диалога.
+    result["skip_narration"] = True
     if session is not None:
         _remember_explanation(session, result)
     return result
@@ -1796,11 +1813,104 @@ def _scope_topic_reply(normalized, rules):
     return result
 
 
+# Команда — это побуждение с глаголом, а не любое упоминание «перевода».
+# Вводные слова («ну», «кароче», «мне надо») не мешают распознать команду.
 _PAY_COMMAND_RE = re.compile(
-    r"^(?:переведи(?:те)?|оплати(?:те)?|заплати(?:те)?|подготовь(?:те)?|"
-    r"отправь(?:те)?|перечисли(?:те)?|сделай(?:те)?\s+перевод)\b",
+    r"^(?:(?:ну|ладно|так|короче|кароче|слушай(?:те)?|давай(?:те)?|пожалуйста|плиз|"
+    r"мне|надо|нужно|хочу|хотел(?:а)?)[\s,]+)*"
+    r"(?:переведи(?:те)?|оплати(?:те)?|заплати(?:те)?|подготовь(?:те)?|"
+    r"отправь(?:те)?|перечисли(?:те)?|скинь(?:те)?|закинь(?:те)?|"
+    r"сделай(?:те)?\s+(?:перевод|плат[её]ж|оплату))\b",
     re.IGNORECASE,
 )
+# Смена состояния допустима только по явной команде, без ожидающего черновика.
+_STATE_CHANGING_INTENTS = {
+    "PREPARE_PAYMENT", "INTERNAL_TRANSFER", "REPEAT_PAYMENT", "EDIT_PAYMENT", "DELETE_CONTACT",
+}
+# Вопрос, отрицание или рассуждение: сначала понять просьбу, потом что-то менять.
+_QUESTION_RE = re.compile(
+    r"^(?:(?:а|и|ну|так|ладно|короче|слушай(?:те)?|скажи(?:те)?)[\s,]+)*"
+    r"(?:что|как|почему|зачем|где|когда|кто|сколько|какой|какая|какие|каких|"
+    r"можно\s+ли|есть\s+ли|стоит\s+ли|расскажи(?:те)?|объясни(?:те)?|интересно|"
+    r"подскажи(?:те)?|напомни(?:те)?)\b",
+    re.IGNORECASE,
+)
+# Вопрос о порядке: даже с глаголом «перевести» это просьба объяснить, а не команда.
+_STRONG_QUESTION_RE = re.compile(
+    r"^(?:(?:а|и|ну|так|ладно|короче|слушай(?:те)?)[\s,]+)*"
+    r"(?:как|каким\s+образом|что\s+такое|что\s+значит|почему|зачем|где|когда|кто|"
+    r"можно\s+ли|есть\s+ли|стоит\s+ли|расскажи(?:те)?|объясни(?:те)?|"
+    r"подскажи(?:те)?|интересно|напомни(?:те)?)\b",
+    re.IGNORECASE,
+)
+_NEGATION_RE = re.compile(
+    r"\b(?:не\s+(?:хочу|хотел\w*|надо|нужно|буду|стану|перевод\w*|плат\w*|оплач\w*|"
+    r"отправ\w*|нужен|нужна)|ничего\s+не)\b",
+    re.IGNORECASE,
+)
+# Побуждение к платежу в любом месте фразы: «не хочу переводить Ивану, переведи Петру».
+_PAY_VERB_RE = re.compile(
+    r"\b(?:переведи(?:те)?|оплати(?:те)?|заплати(?:те)?|подготовь(?:те)?|"
+    r"отправь(?:те)?|перечисли(?:те)?|скинь(?:те)?|закинь(?:те)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _starts_as_question(text):
+    return bool(_QUESTION_RE.search(text))
+
+
+def _is_refusal(text):
+    return bool(_NEGATION_RE.search(text)) and not _PAY_VERB_RE.search(text)
+
+
+def _question_or_negation(text):
+    if _is_refusal(text) or _STRONG_QUESTION_RE.search(text):
+        return True
+    # «Что ж, переведи 500 маме» — команда, несмотря на вводное «что».
+    if _PAY_VERB_RE.search(text):
+        return False
+    return _starts_as_question(text)
+
+
+# Ответ на отказ в демо-режиме: без модели, но по смыслу сообщения.
+_NO_PAYMENT_TEXT = (
+    "Понял, ничего не перевожу и не отправляю. Могу показать баланс, последние "
+    "операции или подготовить платёж, когда понадобится."
+)
+# «Стоп» — команда остановки, а не тема для уточнения. Полный разбор фразы
+# остаётся за моделью, но одиночную команду обрабатываем сразу.
+_STOP_RE = re.compile(
+    r"(?:стоп|останови(?:те)?(?:сь)?|прекрати(?:те)?|хватит|отбой|"
+    r"не\s+надо|не\s+нужно|передумал(?:а)?)"
+    r"(?:\s+(?:это|всё|все))?(?:\s*,?\s*(?:пожалуйста|пожалуйсто))?",
+    re.IGNORECASE,
+)
+
+
+def _stop_reply(session, normalized):
+    """Сбрасывает подготовку платежа, карточку контакта и настройку напоминания."""
+    if not _STOP_RE.fullmatch(normalized):
+        return None
+    had_pending = bool(session.pending)
+    had_contact = bool(session.memory.get("new_contact"))
+    had_reminder = bool(session.memory.pop("reminder_preview", None))
+    had_reminder = bool(session.memory.pop("reminder_missing_date", None)) or had_reminder
+    if had_contact:
+        session.memory.pop("new_contact", None)
+    if had_pending:
+        session.pending = {}
+    if had_pending or had_contact or had_reminder:
+        session.save(update_fields=["pending", "memory"])
+        result = _reply("Остановил. Ничего не отправлено и не сохранено.")
+    else:
+        result = _reply(
+            "Сейчас ничего не выполняется. Если открыт черновик, "
+            "отмените его кнопкой «Отмена» в карточке."
+        )
+    # Ответ на команду не переписываем моделью и не помечаем как сбой модели.
+    result["skip_narration"] = True
+    return result
 
 
 def _broad_finance_topic(normalized, rules):
@@ -1851,17 +1961,20 @@ def _guide_reply(session, kind):
     if kind == "TRANSFER_GUIDE":
         return _transfer_guide(session)
     if kind == "FEES":
-        return handle_fees(session, [])
-    if kind == "LIMITS":
-        return handle_limits(session, [])
-    result = _reply(knowledge.answer(kind))
-    result["suggestions"] = list(_GUIDE_SUGGESTIONS.get(kind, ["Подготовь перевод"]))
-    _remember_explanation(session, result)
+        result = handle_fees(session, [])
+    elif kind == "LIMITS":
+        result = handle_limits(session, [])
+    else:
+        result = _reply(knowledge.answer(kind))
+        result["suggestions"] = list(_GUIDE_SUGGESTIONS.get(kind, ["Подготовь перевод"]))
+        _remember_explanation(session, result)
+    # Справочный ответ выверен: нарратору нечего в нём переписывать.
+    result["skip_narration"] = True
     return result
 
 
 _BANKING_TERMS = re.compile(
-    r"\b(?:банк\w*|плат[её]ж\w*|перевод\w*|перевест\w*|перев[её]л\w*|перечисл\w*|"
+    r"\b(?:банк\w*|плат[её]ж\w*|перевод\w*|перевест\w*|перевед\w*|перев[её]л\w*|перечисл\w*|"
     r"оплат\w*|заплат\w*|оплач\w*|плат(?:ить|ите|ишь|ит|ил\w*|ила|или)\b|"
     r"контрагент\w*|получател\w*|контакт\w*|справочник\w*|черновик\w*|реквизит\w*|"
     r"баланс\w*|остат\w*|сч[её]т\w*|счет\w*|деньг\w*|денег\w*|средств\w*|рубл\w*|"
@@ -2034,6 +2147,12 @@ _DEMO_PROCEDURE_RE = re.compile(
     r"подтверд\w*\s+и\s+отправ\w*|симуляц\w*)",
     re.IGNORECASE,
 )
+# В общем ответе нельзя называть точные ставки и сроки, но иллюстративные суммы допустимы.
+_SPECIFIC_FINANCE_RE = re.compile(
+    r"(?:ставк\w*[^.!?]{0,24}\d|\d+\s*(?:%|процент\w*)"
+    r"|(?:до|на\s+срок|сроком|в\s+течение)\s+\d+\s*(?:лет|год\w*|месяц\w*|дн\w*))",
+    re.IGNORECASE,
+)
 _OUT_OF_SCOPE_RE = re.compile(
     r"(?:вне\s+(?:моей\s+)?(?:роли|компетенц\w*|темы)|"
     r"за\s+пределами\s+(?:моей\s+)?(?:роли|компетенц\w*|банковск\w*|финансов\w*)|"
@@ -2071,7 +2190,8 @@ _CHAT_REPLY_RULES = (
 
 
 _CHAT_RECIPROCAL_RE = re.compile(
-    r"(?:а\s+)?(?:у\s+вас|у\s+тебя|вы\s+как|ты\s+как|вам\s+как|тебе\s+как|"
+    r"(?:(?:а\s+)?(?:у\s+вас|у\s+тебя|вы\s+как|ты\s+как|вам\s+как|тебе\s+как)|"
+    r"(?:и|а)\s+(?:вам|тебе)\s*\?|"
     r"как\s+(?:вы|ты|сам\w*|здоровье)|здоровье\s*\?|"
     r"вс[её]\s+хорошо\s*\?|отдыха\w*|что\s+нового)",
     re.IGNORECASE,
@@ -2096,6 +2216,9 @@ def _sane_conversational_intent(normalized, kind):
         if _is_small_talk(normalized):
             return "CHAT"
         return "FINANCE_QA" if _FINANCE_TERMS.search(normalized) else "OUT_OF_SCOPE"
+    if kind == "OUT_OF_SCOPE" and _FINANCE_TERMS.search(normalized) and not _OFF_TOPIC_RE.search(normalized):
+        # Вопрос про банк или финансы — не повод отказываться, даже если планировщик ошибся.
+        return "FINANCE_QA"
     if kind == "FINANCE_QA" and not _FINANCE_TERMS.search(normalized):
         return "OUT_OF_SCOPE"
     if kind == "HELP" and not _HELP_QUESTION_RE.search(normalized):
@@ -2119,7 +2242,7 @@ def _conversation_reply_ok(text, reply, kind, recent):
         return False
     if kind == "FINANCE_QA" and _DEMO_PROCEDURE_RE.search(reply):
         return False
-    if kind == "FINANCE_QA" and re.search(r"\d", reply):
+    if kind == "FINANCE_QA" and _SPECIFIC_FINANCE_RE.search(reply):
         # Общий ответ не должен называть точные ставки, суммы или сроки.
         return False
     if kind == "FINANCE_QA" and "налог" in text.casefold() and _BAD_TAX_DETAIL_RE.search(reply):
@@ -2156,8 +2279,8 @@ def _conversation_hint(kind, text):
         return (
             "Предыдущий ответ нарушил правила. Не повторяй прошлые вопросы, не упоминай "
             "демо-банк, комиссии, контакты и подтверждение платежа, не перечисляй конкретные "
-            "виды налогов. Не используй цифры, английские слова и точные сроки. "
-            "Ответь только на текущий вопрос."
+            "виды налогов. Не называй точные ставки, проценты и сроки; бытовой пример "
+            "с числами допустим. Ответь только на текущий вопрос."
         )
     return "Ответь коротко и естественно на текущую реплику."
 
@@ -2221,15 +2344,24 @@ def _model_turn(session, text, normalized, rules, faq, pending, recent, forced_i
         return result
 
     if kind in {"UNKNOWN", "FOLLOW_UP"}:
-        if not _FINANCE_TERMS.search(normalized) and not _is_small_talk(normalized):
-            reply = _answer_conversation(text, "OUT_OF_SCOPE", recent)
-            return _model_reply_result(session, text, reply, "OUT_OF_SCOPE")
-        return None
+        # Модель не выбрала рабочий интент, но вопрос банковский: отвечаем свободно,
+        # а не показываем шаблонное «Уточните…». Платёж из такого ответа не исполняется.
+        if _FINANCE_TERMS.search(normalized):
+            reply = _answer_conversation(text, "FINANCE_QA", recent)
+            return _model_reply_result(session, text, reply, "FINANCE_QA")
+        reply = _answer_conversation(text, "OUT_OF_SCOPE", recent)
+        return _model_reply_result(session, text, reply, "OUT_OF_SCOPE")
     if plan is None:
         return None
 
     intent = _merge_model_intent(plan, rules)
     intent = _continue_request(text, intent, pending)
+    if intent["intent"] in _STATE_CHANGING_INTENTS and not pending and _question_or_negation(normalized):
+        # Пользователь спрашивает, рассуждает или отказывается от перевода. Сначала
+        # отвечаем по смыслу; черновик и списание из такого сообщения не появляются.
+        kind = "FINANCE_QA" if _FINANCE_TERMS.search(normalized) else "OUT_OF_SCOPE"
+        reply = _answer_conversation(text, kind, recent)
+        return _model_reply_result(session, text, reply, kind)
     if intent["intent"] in {"UNKNOWN", "FOLLOW_UP"}:
         return None
     result = _dispatch(session, intent, text)
@@ -2247,6 +2379,9 @@ def _model_turn(session, text, normalized, rules, faq, pending, recent, forced_i
 
 def _process_message(session: ChatSession, text: str):
     normalized = parser._norm(text).strip(" .!?")
+    stop_reply = _stop_reply(session, normalized)
+    if stop_reply is not None:
+        return stop_reply
     contact_reply = _contact_message(session, text, normalized)
     if contact_reply is not None:
         return contact_reply
@@ -2269,12 +2404,18 @@ def _process_message(session: ChatSession, text: str):
             return small
     if normalized in {"подтвердить", "подтвердить платеж", "подтверждаю", "отправляй"}:
         return _reply("Проверьте получателя и сумму и нажмите «Подтвердить» в карточке черновика.")
-    if normalized in {"да", "нет", "отмена", "отмени", "отменить", "отмените"} and (session.pending or session.last_payment_id):
+    if normalized in {"да", "нет", "отмена", "отмени", "отменить", "отмените"} and (
+        session.pending or session.last_payment_id or session.memory.get("new_contact")
+    ):
         if normalized != "да":
+            had_contact = bool(session.memory.pop("new_contact", None))
             if session.pending:
                 session.pending = {}
-                session.save(update_fields=["pending"])
+                session.save(update_fields=["pending", "memory"])
                 return _reply("Прекратил подготовку запроса.")
+            if had_contact:
+                session.save(update_fields=["memory"])
+                return _reply("Добавление контакта отменено. Ничего не сохранено.")
             if session.memory.get("explanation_payment_id") == session.last_payment_id:
                 try:
                     payment = cancel_payment(session.last_payment_id, session.client_id)
@@ -2295,6 +2436,24 @@ def _process_message(session: ChatSession, text: str):
     rules = parser.parse(text)
     if faq:
         rules["intent"] = faq
+    # Вопрос или отказ с упоминанием перевода не должен превращаться в поиск получателя.
+    if (
+        not pending
+        and rules["intent"] in _STATE_CHANGING_INTENTS
+        and _question_or_negation(normalized)
+    ):
+        scope = _scope_topic_reply(normalized, rules)
+        if scope:
+            return scope
+        if _is_refusal(normalized):
+            return _reply(_NO_PAYMENT_TEXT)
+        guide = _guide_intent(normalized, rules)
+        if guide:
+            return _guide_reply(session, guide)
+        if not model_enabled:
+            if _GUIDE_PAYMENT_RE.search(normalized):
+                return _transfer_guide(session)
+            return _reply(_NO_PAYMENT_TEXT)
     if not model_enabled:
         scope = _scope_topic_reply(normalized, rules)
         if scope:
@@ -2363,9 +2522,12 @@ def _process_message(session: ChatSession, text: str):
         settings.LLM_PROVIDER == "llama.cpp"
         and rules["intent"] != "UNKNOWN"
     )
+    # Явная команда переводит сразу в рабочий сценарий. Простое упоминание перевода
+    # («что делать, если перевод завис») командой не считается и уходит модели.
     named_transfer = (
         rules["intent"] == "PREPARE_PAYMENT"
         and bool(_transaction_query(rules))
+        and bool(_PAY_COMMAND_RE.search(normalized))
         and bool(_BANKING_TERMS.search(normalized))
         and (rules["amount"] is not None or not _GUIDE_QUESTION_RE.search(normalized))
     )

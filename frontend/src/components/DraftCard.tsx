@@ -1,6 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError, newIdempotencyKey } from "../api";
-import type { Account, Payment } from "../types";
+import {
+  createEdsKey, EDS_PASSPHRASE_MIN, hasWebCrypto, localEdsMeta, storeEdsKey,
+} from "../eds";
+import type { Account, EdsKey, Payment } from "../types";
 import { formatMoney } from "./Home";
 
 type Props = {
@@ -31,9 +34,15 @@ function formFromDraft(draft: Payment): DraftForm {
 export function DraftCard({ clientId, draft, onUpdate }: Props) {
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [password, setPassword] = useState("");
-  const [enrolling, setEnrolling] = useState(false);
-  const [passkeyEnrolled, setPasskeyEnrolled] = useState<boolean | null>(null);
+  const [edsState, setEdsState] = useState<
+    "loading" | "none" | "ready" | "missing" | "error" | "unsupported"
+  >("loading");
+  const [edsKey, setEdsKey] = useState<EdsKey | null>(null);
+  const [edsPassphrase, setEdsPassphrase] = useState("");
+  const [edsBusy, setEdsBusy] = useState(false);
+  const [edsError, setEdsError] = useState<string | null>(null);
+  const [edsReload, setEdsReload] = useState(0);
+  const [edsSupported] = useState(hasWebCrypto);
   const [idempotencyKey] = useState(newIdempotencyKey);
   const [editing, setEditing] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
@@ -45,7 +54,22 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
   const warnings = (draft.checks ?? []).filter((c) => c.level === "warn");
   const awaiting = draft.status === "AWAITING_CONFIRMATION";
   const internal = draft.kind === "INTERNAL";
-  const lock = busy || editBusy;
+  const lock = busy || editBusy || edsBusy;
+  const needsEds = edsState === "none" || edsState === "missing";
+  const canSubmit = !lock && (
+    edsState === "ready"
+      ? Boolean(edsKey && edsPassphrase)
+      : needsEds && Boolean(edsPassphrase)
+  );
+  const primaryLabel = edsState === "ready"
+    ? "Подписать и подтвердить"
+    : edsState === "none"
+      ? "Выпустить демо-ЭЦП"
+      : edsState === "missing"
+        ? "Выпустить новую ЭЦП"
+        : edsState === "loading"
+          ? "Проверяю ЭЦП…"
+          : "ЭЦП недоступна";
   const amountValue = draft.source_currency ? draft.source_amount ?? draft.amount : draft.amount;
   const edited = form.account_iban !== draft.account_iban
     || form.amount !== amountValue
@@ -55,11 +79,29 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
   useEffect(() => {
     if (!awaiting) return;
     let active = true;
-    api.paymentPasskey()
-      .then(({ enrolled }) => { if (active) setPasskeyEnrolled(enrolled); })
-      .catch(() => { if (active) setPasskeyEnrolled(null); });
+    if (!edsSupported) {
+      setEdsState("unsupported");
+      return () => { active = false; };
+    }
+    setEdsState("loading");
+    setEdsError(null);
+    api.edsKeys(clientId)
+      .then(({ keys }) => {
+        if (!active) return;
+        const current = keys.find((key) => key.active) ?? null;
+        const local = localEdsMeta(clientId);
+        setEdsKey(current);
+        if (!current) {
+          setEdsState("none");
+        } else if (local?.key_id === current.id) {
+          setEdsState("ready");
+        } else {
+          setEdsState("missing");
+        }
+      })
+      .catch(() => { if (active) setEdsState("error"); });
     return () => { active = false; };
-  }, [awaiting]);
+  }, [awaiting, clientId, draft.id, edsReload, edsSupported]);
 
   useEffect(() => {
     if (!editing || accounts !== null) return;
@@ -72,19 +114,26 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
 
   useEffect(() => {
     setForm(formFromDraft(draft));
-    setPassword("");
+    setEdsPassphrase("");
   }, [draft.id, draft.status, draft.account_iban, draft.amount, draft.purpose, draft.recipient_iban]);
 
   async function confirm() {
-    if (lock) return;
+    if (lock || edsState !== "ready" || !edsKey || !edsPassphrase) return;
     setBusy(true);
     setLocalError(null);
-    setPassword("");
     try {
-      const updated = await api.confirm(clientId, draft.id, idempotencyKey, draft.updated_at);
+      const updated = await api.confirm(clientId, draft.id, idempotencyKey, draft.updated_at, {
+        keyId: edsKey.id,
+        passphrase: edsPassphrase,
+      });
+      setEdsPassphrase("");
       onUpdate(updated);
     } catch (err) {
       setLocalError(err instanceof ApiError ? err.message : "Неизвестная ошибка");
+      if (err instanceof ApiError && (err.code.startsWith("EDS_") || err.code === "PAYMENT_CHANGED")) {
+        // Ключ могли отозвать в другой вкладке, а черновик — изменить. Перечитываем состояние.
+        setEdsReload((value) => value + 1);
+      }
       try {
         onUpdate(await api.payment(clientId, draft.id));
       } catch {
@@ -95,24 +144,35 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
     }
   }
 
-  async function enrollPasskey() {
-    if (lock || !password) return;
-    setBusy(true);
-    setLocalError(null);
-    setPassword("");
+  async function issueEdsKey() {
+    if (lock) return;
+    if (!edsSupported) {
+      setEdsError("Браузер не поддерживает Web Crypto. ЭЦП доступна по HTTPS или на localhost.");
+      return;
+    }
+    if (edsPassphrase.length < EDS_PASSPHRASE_MIN) {
+      setEdsError(`Пароль ЭЦП должен быть не короче ${EDS_PASSPHRASE_MIN} символов.`);
+      return;
+    }
+    setEdsBusy(true);
+    setEdsError(null);
     try {
-      await api.enrollPaymentPasskey(password);
-      setPasskeyEnrolled(true);
-      setEnrolling(false);
+      const material = await createEdsKey(edsPassphrase);
+      const { key } = await api.registerEdsKey(clientId, material.publicJwk);
+      storeEdsKey(clientId, key, material.publicJwk, material.encrypted);
+      setEdsKey(key);
+      setEdsState("ready");
     } catch (err) {
-      setLocalError(err instanceof ApiError ? err.message : "Не удалось подключить ключ доступа.");
+      setEdsError(
+        err instanceof ApiError ? err.message : err instanceof Error ? err.message : "Не удалось выпустить демо-ЭЦП.",
+      );
     } finally {
-      setBusy(false);
+      setEdsBusy(false);
     }
   }
 
   async function cancel() {
-    setPassword("");
+    setEdsPassphrase("");
     setBusy(true);
     try {
       onUpdate(await api.cancel(clientId, draft.id));
@@ -124,7 +184,7 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
   }
 
   function startEditing() {
-    setPassword("");
+    setEdsPassphrase("");
     setForm(formFromDraft(draft));
     setEditError(null);
     setEditing(true);
@@ -150,6 +210,7 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
       });
       onUpdate(updated);
       setEditing(false);
+      setEdsPassphrase("");
     } catch (err) {
       setEditError(err instanceof ApiError ? err.message : "Не удалось изменить черновик");
     } finally {
@@ -301,33 +362,77 @@ export function DraftCard({ clientId, draft, onUpdate }: Props) {
               Изменить реквизиты черновика
             </button>
           )}
-          {awaiting && enrolling && passkeyEnrolled === false && (
-            <label className="payment-password">
-              Пароль для подключения ключа
-              <input type="password" autoComplete="off" maxLength={128} value={password}
-                disabled={lock} onChange={(event) => setPassword(event.target.value)} />
-            </label>
+          {awaiting && (
+            <div className="eds-panel" aria-label="Демо-ЭЦП">
+              <div className="eds-head">
+                <span className="eds-title">Демо-ЭЦП</span>
+                <span className="badge-kind">{edsKey?.algorithm.replace(/_/g, " ") ?? "ECDSA P-256"}</span>
+              </div>
+              {edsState === "loading" && <p className="hint">Проверяю ключ ЭЦП…</p>}
+              {edsState === "unsupported" && (
+                <p className="check check-error">
+                  Браузер не поддерживает Web Crypto. ЭЦП доступна по HTTPS или на localhost.
+                </p>
+              )}
+              {edsState === "error" && (
+                <>
+                  <p className="check check-error">Не удалось получить состояние ключа ЭЦП.</p>
+                  <button type="button" className="chip" disabled={lock}
+                    onClick={() => setEdsReload((value) => value + 1)}>
+                    Повторить
+                  </button>
+                </>
+              )}
+              {(edsState === "none" || edsState === "missing") && (
+                <>
+                  <p className={`check ${edsState === "missing" ? "check-warn" : "hint"}`}>
+                    {edsState === "missing"
+                      ? "На этом устройстве нет ключа для действующей ЭЦП. Подтвердить платёж из другого браузера нельзя."
+                      : "Ключ ещё не выпущен. Он создаётся в этом браузере, а подтверждение защищается паролем."}
+                  </p>
+                  <label className="eds-passphrase">
+                    {edsState === "missing" ? "Пароль для новой ЭЦП" : "Пароль для ключа ЭЦП"}
+                    <input type="password" autoComplete="new-password" maxLength={128} value={edsPassphrase}
+                      disabled={lock} onChange={(event) => setEdsPassphrase(event.target.value)} />
+                  </label>
+                  <p className="hint">Не менее {EDS_PASSPHRASE_MIN} символов. Пароль не отправляется на сервер.</p>
+                  {edsState === "missing" && (
+                    <p className="hint">Новый ключ отзовёт действующий. В реальном банке для этого нужна идентификация.</p>
+                  )}
+                </>
+              )}
+              {edsState === "ready" && edsKey && (
+                <>
+                  <p className="eds-issued">
+                    Ключ …{edsKey.id.slice(-8)} · отпечаток {edsKey.fingerprint.slice(0, 16)}…
+                  </p>
+                  <label className="eds-passphrase">
+                    Пароль ЭЦП
+                    <input type="password" autoComplete="off" maxLength={128} value={edsPassphrase}
+                      disabled={lock} onChange={(event) => setEdsPassphrase(event.target.value)} />
+                  </label>
+                  <p className="hint">Сервер проверит подпись до списания. Пароль не отправляется на сервер.</p>
+                </>
+              )}
+              {edsError && <p className="check check-error" role="alert">✕ {edsError}</p>}
+              <p className="hint">Демонстрационная подпись. Не является квалифицированной ЭЦП.</p>
+            </div>
           )}
           {awaiting && (
             <div className="draft-actions">
               <button type="button" className="btn btn-ghost" disabled={lock} onClick={cancel}>
                 Отмена
               </button>
-              <button type="button" className="btn btn-primary" disabled={lock} onClick={confirm}>
-                Подтвердить
+              <button type="button" className="btn btn-primary" disabled={!canSubmit}
+                onClick={needsEds ? issueEdsKey : confirm}>
+                {edsBusy ? "Выпускаю ЭЦП…" : busy && edsState === "ready" ? "Подписываю…" : primaryLabel}
               </button>
             </div>
           )}
           {awaiting && (
             <p className="hint">
-              {passkeyEnrolled ? "Подтвердите подпись платежа на устройстве." : "Нажмите «Подтвердить»."} Это имитация.
+              Платёж исполняется только после подписи ЭЦП и проверки на сервере. Это имитация.
             </p>
-          )}
-          {awaiting && passkeyEnrolled === false && typeof PublicKeyCredential !== "undefined" && (
-            <button type="button" className="chip draft-edit-button" disabled={lock || (enrolling && !password)}
-              onClick={() => enrolling ? void enrollPasskey() : setEnrolling(true)}>
-              Подключить ключ доступа
-            </button>
           )}
         </>
       )}

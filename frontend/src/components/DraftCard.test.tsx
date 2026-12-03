@@ -1,11 +1,23 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api";
-import type { Account, Payment } from "../types";
+import { createEdsKey, hasWebCrypto, storeEdsKey } from "../eds";
+import type { Account, EdsKey, Payment } from "../types";
 import { DraftCard } from "./DraftCard";
 import { sumBalances } from "./Home";
 
+vi.mock("../eds", async () => {
+  const actual = await vi.importActual<typeof import("../eds")>("../eds");
+  return {
+    ...actual,
+    hasWebCrypto: vi.fn(() => true),
+    createEdsKey: vi.fn(),
+    storeEdsKey: vi.fn(),
+  };
+});
+
 const secondAccount = "BY03BPSB30121692710539330020";
+const STORAGE_KEY = "vadarod.eds.v1.20";
 
 function makeAccount(iban: string, balance: string | null, extras: Partial<Account> = {}): Account {
   return {
@@ -42,12 +54,43 @@ const draft: Payment = {
   checks: [],
 };
 
+const activeKey: EdsKey = {
+  id: "eds_1234567890abcdef",
+  label: "Демо-ЭЦП",
+  algorithm: "ECDSA_P256_SHA256",
+  fingerprint: "a".repeat(64),
+  created_at: "2026-12-03T10:00:00+00:00",
+  active: true,
+};
+
+function storeActiveLocalKey() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    v: 1,
+    key_id: activeKey.id,
+    fingerprint: activeKey.fingerprint,
+    public_jwk: { kty: "EC", crv: "P-256", x: "x", y: "y" },
+    salt: "salt",
+    iv: "iv",
+    data: "data",
+    iterations: 150000,
+  }));
+}
+
 beforeEach(() => {
-  vi.spyOn(api, "paymentPasskey").mockImplementation(() => new Promise(() => {}));
+  localStorage.clear();
+  vi.clearAllMocks();
+  vi.mocked(hasWebCrypto).mockReturnValue(true);
+  vi.mocked(createEdsKey).mockResolvedValue({
+    publicJwk: { kty: "EC", crv: "P-256", x: "x", y: "y" },
+    encrypted: { salt: "salt", iv: "iv", data: "data", iterations: 150000 },
+  });
+  vi.mocked(storeEdsKey).mockImplementation(() => {});
+  vi.spyOn(api, "edsKeys").mockResolvedValue({ keys: [] });
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 const internalDraft: Payment = {
@@ -61,54 +104,87 @@ const internalDraft: Payment = {
 };
 
 describe("DraftCard", () => {
-  it("enrolls a device key without confirming the draft", async () => {
-    vi.stubGlobal("PublicKeyCredential", class {});
-    vi.mocked(api.paymentPasskey).mockResolvedValue({ enrolled: false });
-    const enroll = vi.spyOn(api, "enrollPaymentPasskey").mockResolvedValue({ enrolled: true });
+  it("issues a password-protected demo EDS key without confirming the draft", async () => {
+    const register = vi.spyOn(api, "registerEdsKey").mockResolvedValue({ key: activeKey });
     const confirm = vi.spyOn(api, "confirm");
     render(<DraftCard clientId={20} draft={draft} onUpdate={() => {}} />);
-    const button = await screen.findByRole("button", { name: "Подключить ключ доступа" });
-    fireEvent.click(button);
+
+    const button = await screen.findByRole("button", { name: "Выпустить демо-ЭЦП" });
     expect(button).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Пароль для подключения ключа"), { target: { value: "private-test-password" } });
+    fireEvent.change(screen.getByLabelText("Пароль для ключа ЭЦП"), {
+      target: { value: "secret123" },
+    });
+    expect(button).not.toBeDisabled();
     fireEvent.click(button);
-    expect(await screen.findByText(/Подтвердите подпись платежа на устройстве/)).toBeInTheDocument();
-    expect(enroll).toHaveBeenCalledWith("private-test-password");
+
+    await waitFor(() => expect(register).toHaveBeenCalledTimes(1));
+    expect(register).toHaveBeenCalledWith(20, { kty: "EC", crv: "P-256", x: "x", y: "y" });
+    expect(createEdsKey).toHaveBeenCalledWith("secret123");
+    expect(storeEdsKey).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("button", { name: "Подписать и подтвердить" })).toBeInTheDocument();
     expect(confirm).not.toHaveBeenCalled();
   });
-  it("renders an internal transfer as own accounts without a UNP", () => {
+
+  it("renders an internal transfer as own accounts without a UNP", async () => {
     render(<DraftCard clientId={20} draft={internalDraft} onUpdate={() => {}} />);
 
     expect(screen.getByText("Между счетами")).toBeInTheDocument();
     expect(screen.getByText("Счёт зачисления")).toBeInTheDocument();
     expect(screen.getByText("Mir")).toBeInTheDocument();
     expect(screen.queryByText("УНП")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Подтвердить" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Выпустить демо-ЭЦП" })).toBeInTheDocument();
   });
 
-  it("does not call the confirm endpoint without an explicit click", () => {
+  it("does not call the confirm endpoint without an explicit click", async () => {
     const confirm = vi.spyOn(api, "confirm");
     render(<DraftCard clientId={20} draft={draft} onUpdate={() => {}} />);
+    await screen.findByRole("button", { name: "Выпустить демо-ЭЦП" });
     expect(confirm).not.toHaveBeenCalled();
     expect(screen.getByText("Ожидает подтверждения")).toBeInTheDocument();
   });
 
-  it("confirms once with an Idempotency-Key and shows the backend status", async () => {
+  it("signs and confirms once with an Idempotency-Key and shows the backend status", async () => {
+    storeActiveLocalKey();
+    vi.mocked(api.edsKeys).mockResolvedValue({ keys: [activeKey] });
     const confirm = vi
       .spyOn(api, "confirm")
       .mockResolvedValue({ ...draft, status: "SUCCEEDED", status_label: "Исполнен (имитация)", bank_reference: "SIM-1" });
     const onUpdate = vi.fn();
     render(<DraftCard clientId={20} draft={draft} onUpdate={onUpdate} />);
-    expect(screen.queryByLabelText(/Пароль/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+
+    const passphrase = await screen.findByLabelText("Пароль ЭЦП");
+    fireEvent.change(passphrase, { target: { value: "secret123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Подписать и подтвердить" }));
+
     await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1));
     expect(confirm).toHaveBeenCalledTimes(1);
-    const [clientId, id, key, updatedAt] = confirm.mock.calls[0];
+    const [clientId, id, key, updatedAt, eds] = confirm.mock.calls[0];
     expect(clientId).toBe(20);
     expect(id).toBe(draft.id);
     expect(key).toMatch(/^idem_[0-9a-f]+$/);
     expect(updatedAt).toBe(draft.updated_at);
+    expect(eds).toEqual({ keyId: activeKey.id, passphrase: "secret123" });
     expect(onUpdate.mock.calls[0][0].status).toBe("SUCCEEDED");
+  });
+
+  it("shows a server EDS rejection and reflects the backend draft state", async () => {
+    storeActiveLocalKey();
+    vi.mocked(api.edsKeys).mockResolvedValue({ keys: [activeKey] });
+    vi.spyOn(api, "confirm").mockRejectedValue(
+      new ApiError("EDS_SIGNATURE_INVALID", "Подпись ЭЦП недействительна. Платёж не исполнен."),
+    );
+    const payment = vi.spyOn(api, "payment").mockResolvedValue(draft);
+    const onUpdate = vi.fn();
+    render(<DraftCard clientId={20} draft={draft} onUpdate={onUpdate} />);
+
+    fireEvent.change(await screen.findByLabelText("Пароль ЭЦП"), {
+      target: { value: "wrong-pass" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Подписать и подтвердить" }));
+
+    expect(await screen.findByText(/Подпись ЭЦП недействительна/)).toBeInTheDocument();
+    expect(payment).toHaveBeenCalledWith(20, draft.id);
+    expect(onUpdate).toHaveBeenCalledWith(draft);
   });
 
   it("saves draft changes through PATCH without executing the payment", async () => {
@@ -124,6 +200,7 @@ describe("DraftCard", () => {
     const onUpdate = vi.fn();
     render(<DraftCard clientId={20} draft={draft} onUpdate={onUpdate} />);
 
+    await screen.findByRole("button", { name: "Выпустить демо-ЭЦП" });
     fireEvent.click(screen.getByRole("button", { name: "Изменить реквизиты черновика" }));
     const account = await screen.findByRole("combobox", { name: "Счёт списания" });
     fireEvent.change(account, { target: { value: secondAccount } });
@@ -165,6 +242,7 @@ describe("DraftCard", () => {
     expect(screen.getByText(/50,00 USD → 163,95 BYN/)).toBeInTheDocument();
     expect(screen.getByText(/Курс НБРБ 3\.278900 на 2026-12-03/)).toBeInTheDocument();
 
+    await screen.findByRole("button", { name: "Выпустить демо-ЭЦП" });
     fireEvent.click(screen.getByRole("button", { name: "Изменить реквизиты черновика" }));
     const amount = await screen.findByLabelText("Сумма, USD");
     expect(amount).toHaveValue("50.00");
@@ -192,6 +270,7 @@ describe("DraftCard", () => {
     const onUpdate = vi.fn();
     render(<DraftCard clientId={20} draft={draft} onUpdate={onUpdate} />);
 
+    await screen.findByRole("button", { name: "Выпустить демо-ЭЦП" });
     fireEvent.click(screen.getByRole("button", { name: "Изменить реквизиты черновика" }));
     await screen.findByRole("combobox", { name: "Счёт списания" });
     fireEvent.change(screen.getByLabelText("Сумма, BYN"), { target: { value: "10000.01" } });

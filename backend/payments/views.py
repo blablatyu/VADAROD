@@ -1,6 +1,6 @@
 from common.http import ApiError, api, json_body, ok, require_int, require_str
 
-from . import passkeys, services
+from . import eds, passkeys, services
 from .authorization import verify_payment_password
 from .models import Payment, PaymentPasskey, PaymentStatus
 
@@ -110,6 +110,42 @@ def passkey_status(request):
     return ok({"enrolled": PaymentPasskey.objects.exists()})
 
 
+@api(["GET", "POST"])
+def eds_keys(request):
+    if request.method == "GET":
+        return ok({"keys": eds.list_keys(_client_id_from_request(request))})
+    body = json_body(request)
+    label = body.get("label")
+    if label is not None and not isinstance(label, str):
+        raise ApiError("INVALID_ARGUMENT", "Поле «label» должно быть строкой.", 400)
+    return ok({"key": eds.register_key(require_int(body, "client_id"), body.get("public_jwk"), label or "Демо-ЭЦП")}, 201)
+
+
+@api(["DELETE"])
+def eds_key_detail(request, key_id):
+    return ok({"key": eds.revoke_key(_client_id_from_request(request), key_id)})
+
+
+@api(["POST"])
+def payment_eds_options(request, payment_id):
+    body = json_body(request)
+    client_id = require_int(body, "client_id")
+    key = require_str(body, "confirmation_key", max_length=80)
+    key_id = body.get("key_id")
+    if key_id is not None and (not isinstance(key_id, str) or not key_id.strip()):
+        raise ApiError("INVALID_ARGUMENT", "Поле «key_id» должно быть строкой.", 400)
+    payment = Payment.objects.filter(pk=payment_id, client_id=client_id).first()
+    if payment is None:
+        raise ApiError("PAYMENT_NOT_FOUND", "Платёж не найден.", 404)
+    if payment.status != PaymentStatus.AWAITING_CONFIRMATION:
+        if payment.idempotency_key == key:
+            return ok({"required": False})
+        raise ApiError("INVALID_STATE_TRANSITION", "Этот платёж уже обработан.", 409)
+    if body.get("updated_at") != payment.updated_at.isoformat():
+        raise ApiError("PAYMENT_CHANGED", "Черновик изменился. Проверьте обновлённые реквизиты.", 409)
+    return ok(eds.payment_options(client_id, payment, key, key_id))
+
+
 @api(["POST"])
 def payment_signature_options(request, payment_id):
     body = json_body(request)
@@ -140,6 +176,7 @@ def confirm(request, payment_id):
             body.get("confirmed"),
             origin=request.headers.get("Origin"),
             passkey_proof=body.get("passkey_proof"),
+            eds_proof=body.get("eds_proof"),
         )
     )
 
