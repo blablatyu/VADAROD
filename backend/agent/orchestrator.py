@@ -1655,6 +1655,8 @@ def process_message(session: ChatSession, text: str):
         result["suggestions"] = _dynamic_suggestions(session, text)
     if result["reply"] != OUT_OF_SCOPE_TEXT:
         result = narration.narrate(session, text, result)
+    if result.get("reply_narration"):
+        result["mode"] = "local-llm"
     result.pop("small_talk", None)
     _record_steps(session, result)
     turns = session.memory.get("turns", [])
